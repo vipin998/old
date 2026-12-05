@@ -1,0 +1,468 @@
+"""Live order bridge: mirror the EMA framework's paper execution_state into
+real-market orders on Dhan.
+
+How it works
+------------
+* Watches ``exports/live_feed_YYYYMMDD/execution_state_YYYY-MM-DD.json``.
+* Every position appearing under ``open_positions`` is entered for real:
+  ``direction BUY``  -> buy the CE (call),
+  ``direction SELL`` -> buy the PE (put),
+  strike nearest to ``entry_price`` (tolerance: ``strike_tolerance`` points),
+  ``quantity`` is in LOTS (Dhan quantity = lots x lot size from the scrip
+  master).
+* When the framework closes the position (it moves to ``closed_positions``,
+  matched by ``entry_time`` + ``entry_price``) the same contract is sold to
+  square off. A broker-side position check prevents accidental shorts.
+* After ``eod_square_off_time`` (IST) all remaining bridge-open positions are
+  squared off.
+
+Safety
+------
+* ``dry_run`` is ON by default - nothing is sent to Dhan until you set
+  ``DRY_RUN=false`` / ``BRIDGE_DRY_RUN=false`` (or pass ``--live``).
+* The bridge state (``data/bridge_state.json``) makes placements idempotent
+  across restarts: an entry/exits is placed at most once per position key.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+import time as _time
+from datetime import date, datetime, time as dt_time
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional
+from zoneinfo import ZoneInfo
+
+from .config import BridgeConfig
+from .dhan_client import DhanClient, DhanError
+from .execution_state import find_execution_state, load_state, position_map
+from .scrip_master import ScripMaster
+
+try:
+    IST = ZoneInfo("Asia/Kolkata")
+except Exception:  # no system tzdata (e.g. Windows without the tzdata pkg)
+    from datetime import timedelta, timezone
+
+    IST = timezone(timedelta(hours=5, minutes=30))  # IST has no DST
+
+log = logging.getLogger("optionchain.bridge")
+
+_CORR_ALLOWED = re.compile(r"[^a-zA-Z0-9 _-]")
+
+
+def _ist_now() -> datetime:
+    return datetime.now(IST)
+
+
+def _as_float(value, default: float = 0.0) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _correlation(prefix: str, key: str) -> str:
+    return _CORR_ALLOWED.sub("-", f"OC-{prefix}-{key}")[:30]
+
+
+class LiveOrderBridge:
+    def __init__(self, config: BridgeConfig,
+                 client: Optional[DhanClient] = None,
+                 scrip: Optional[ScripMaster] = None,
+                 clock: Optional[Callable[[], datetime]] = None):
+        self.cfg = config
+        self.client = client
+        self.clock = clock or _ist_now
+        self.scrip = scrip or ScripMaster(
+            cache_dir=config.scrip_master_cache_dir or config.state_dir,
+            url=config.scrip_master_url,
+            today=self.clock().date(),
+        )
+        self.state_dir = Path(config.state_dir)
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        self.state_path = self.state_dir / "bridge_state.json"
+        self.state = self._load_state()
+
+    # ------------------------------------------------------------------ state
+    def _load_state(self) -> dict:
+        if self.state_path.is_file():
+            try:
+                with self.state_path.open("r", encoding="utf-8") as fh:
+                    return json.load(fh)
+            except (OSError, ValueError):
+                log.warning("Could not read %s - starting fresh", self.state_path)
+        return {"day": "", "positions": {}, "daily_orders": 0}
+
+    def _save_state(self) -> None:
+        self.state["updated_at"] = self.clock().isoformat()
+        tmp = self.state_path.with_suffix(".tmp")
+        with tmp.open("w", encoding="utf-8") as fh:
+            json.dump(self.state, fh, indent=2, default=str)
+        tmp.replace(self.state_path)
+
+    def _roll_day(self) -> None:
+        """Reset per-day counters and retire positions left open from a
+        previous session (INTRADAY positions are auto-squared by the broker)."""
+        today = self.clock().strftime("%Y%m%d")
+        if self.state.get("day") == today:
+            return
+        for entry in self.state.get("positions", {}).values():
+            if entry.get("status") == "OPEN":
+                entry["status"] = "EXITED"
+                entry["exit_reason"] = "previous_session"
+                entry["exit_at"] = self.clock().isoformat()
+                log.warning(
+                    "Marking stale open position %s as exited (new session). "
+                    "If the product type is not INTRADAY the real position may "
+                    "still exist - check Dhan.", entry.get("key")
+                )
+        self.state["day"] = today
+        self.state["daily_orders"] = 0
+
+    # --------------------------------------------------------------- helpers
+    def _source_path(self) -> Optional[Path]:
+        if self.cfg.execution_state_path:
+            return Path(self.cfg.execution_state_path)
+        return find_execution_state(self.cfg.exports_dir, today=self.clock().date())
+
+    def _daily_orders(self) -> int:
+        return int(self.state.get("daily_orders", 0))
+
+    def _bump_daily_orders(self) -> None:
+        self.state["daily_orders"] = self._daily_orders() + 1
+
+    def _open_count(self) -> int:
+        return sum(
+            1 for p in self.state.get("positions", {}).values()
+            if p.get("status") == "OPEN"
+        )
+
+    def _eod_reached(self) -> bool:
+        if not self.cfg.eod_square_off:
+            return False
+        try:
+            hh, mm = self.cfg.eod_square_off_time.split(":")
+            cutoff = dt_time(int(hh), int(mm))
+        except ValueError:
+            return False
+        return self.clock().time() >= cutoff
+
+    def _has_position(self, security_id: str, min_qty: int) -> bool:
+        """True when the broker shows at least ``min_qty`` long for the
+        contract (prevents accidental shorts on exit)."""
+        if self.client is None:
+            return False
+        try:
+            positions = self.client.get_positions()
+        except DhanError as exc:
+            log.error("get_positions failed: %s - refusing to sell %s", exc, security_id)
+            return False
+        for p in positions or []:
+            if str(p.get("securityId")) != str(security_id):
+                continue
+            net = _as_float(p.get("netQty"))
+            held = max(net, _as_float(p.get("dayBuyQty")) - _as_float(p.get("daySellQty")))
+            if held >= min_qty:
+                return True
+        return False
+
+    # ------------------------------------------------------------------ tick
+    def tick(self) -> dict:
+        """One scan: enter new open positions, exit closed ones, persist state."""
+        self._roll_day()
+        report: Dict[str, Any] = {"source": None, "entered": [], "exited": [], "warnings": []}
+
+        source = self._source_path()
+        if source is None or not source.is_file():
+            log.info("No execution_state file found (exports_dir=%s, path=%s)",
+                     self.cfg.exports_dir, self.cfg.execution_state_path)
+            report["warnings"].append("no execution_state file found")
+            self._save_state()
+            return report
+        report["source"] = str(source)
+        self.state["source_file"] = str(source)
+
+        try:
+            state = load_state(source)
+        except (OSError, ValueError) as exc:
+            log.warning("Could not read %s: %s", source, exc)
+            report["warnings"].append(f"could not read {source}: {exc}")
+            self._save_state()
+            return report
+
+        open_map = position_map(state, "open_positions")
+        closed_map = position_map(state, "closed_positions")
+        open_keys = set(open_map)
+
+        # 1) New entries -> buy options
+        attempted_now = set()
+        for key in sorted(open_keys):
+            if key not in self.state.get("positions", {}):
+                attempted_now.add(key)
+                if self._enter(key, open_map[key]):
+                    report["entered"].append(key)
+
+        # 1b) Retry failed entries (contract resolution and order placement).
+        # Only on later ticks - never twice within the same tick.
+        for key, entry in list(self.state.get("positions", {}).items()):
+            if entry.get("status") != "RETRY" or key not in open_keys or key in attempted_now:
+                continue
+            if not entry.get("security_id"):
+                # Resolution failed previously - try again (capped attempts)
+                entry["entry_attempts"] = int(entry.get("entry_attempts", 0)) + 1
+                if entry["entry_attempts"] > max(1, self.cfg.entry_retry_attempts):
+                    entry["status"] = "FAILED"
+                    entry["error"] = (entry.get("error") or "") + \
+                        f" (gave up after {entry['entry_attempts']} attempts)"
+                    log.error("[%s] %s", key, entry["error"])
+                    continue
+                if not self._resolve_contract(entry):
+                    continue
+            self._place_entry_order(entry)
+            if entry.get("status") == "OPEN":
+                report["entered"].append(key)
+
+        # 2) Exits: the framework closed the position, or EOD square-off
+        for key, entry in list(self.state.get("positions", {}).items()):
+            if entry.get("status") != "OPEN":
+                continue
+            if key in open_keys:
+                continue
+            closed = closed_map.get(key)
+            if closed is not None:
+                if self._exit(key, entry, reason="framework_closed", closed=closed):
+                    report["exited"].append(key)
+            elif self._eod_reached():
+                if self._exit(key, entry, reason="eod_square_off", closed=None):
+                    report["exited"].append(key)
+            # else: gone from open but not closed yet (file mid-rewrite):
+            # keep the position, do nothing.
+
+        self._save_state()
+        return report
+
+    # ---------------------------------------------------------------- enter
+    def _enter(self, key: str, pos: dict) -> bool:
+        if self._open_count() >= max(1, self.cfg.max_open_positions):
+            log.warning("max_open_positions (%s) reached - skipping %s",
+                        self.cfg.max_open_positions, key)
+            return False
+        if self._daily_orders() >= max(0, self.cfg.max_daily_orders):
+            log.warning("max_daily_orders (%s) reached - skipping %s",
+                        self.cfg.max_daily_orders, key)
+            return False
+
+        direction = str(pos.get("direction") or "BUY").upper()
+        option_type = "CE" if direction == "BUY" else "PE"
+        lots = max(1, int(pos.get("quantity") or 1))
+        entry_price = _as_float(pos.get("entry_price"))
+
+        entry = {
+            "key": key,
+            "entry_time": pos.get("entry_time"),
+            "entry_price": pos.get("entry_price"),
+            "direction": direction,
+            "quantity_lots": lots,
+            "option_symbol": self.cfg.option_symbol,
+            "option_type": option_type,
+            "strike": None,
+            "expiry": None,
+            "security_id": "",
+            "trading_symbol": "",
+            "lot_size": self.cfg.default_lot_size,
+            "dhan_quantity": lots * self.cfg.default_lot_size,
+            "status": "OPEN",
+            "entry_order_id": "",
+            "entry_order_status": "",
+            "entry_attempts": 0,
+            "exit_order_id": "",
+            "exit_order_status": "",
+            "exit_reason": "",
+            "exit_at": "",
+            "error": "",
+        }
+        self.state.setdefault("positions", {})[key] = entry
+
+        if not self._resolve_contract(entry):
+            entry["status"] = "RETRY"
+            return False
+
+        distance = abs(entry["strike"] - entry_price)
+        if distance > self.cfg.strike_tolerance:
+            log.warning(
+                "[%s] strike %s is %.1f pts from entry_price %s "
+                "(tolerance %.1f) - using nearest strike anyway",
+                key, entry["strike"], distance, entry_price, self.cfg.strike_tolerance,
+            )
+        self._place_entry_order(entry)
+        return entry.get("status") == "OPEN"
+
+    def _resolve_contract(self, entry: dict) -> bool:
+        """Resolve the option contract for an entry (fills strike/security_id/
+        lot_size/dhan_quantity). Returns False on failure (entry keeps its
+        previous values and an error message)."""
+        key = entry.get("key", "")
+        try:
+            expiry = self.scrip.pick_expiry(
+                entry.get("option_symbol") or self.cfg.option_symbol,
+                self.cfg.option_expiry,
+                max_days=self.cfg.option_expiry_max_days,
+            )
+            contract = self.scrip.find_option(
+                entry.get("option_symbol") or self.cfg.option_symbol,
+                expiry, entry.get("option_type", "CE"),
+                _as_float(entry.get("entry_price")),
+                tolerance=self.cfg.strike_tolerance,
+            )
+        except Exception as exc:
+            entry["error"] = f"contract resolution failed: {exc}"
+            log.warning("[%s] %s", key, entry["error"])
+            return False
+        entry["strike"] = contract.strike
+        entry["expiry"] = str(contract.expiry)
+        entry["security_id"] = contract.security_id
+        entry["trading_symbol"] = contract.trading_symbol
+        entry["lot_size"] = contract.lot_size
+        entry["dhan_quantity"] = int(entry.get("quantity_lots") or 1) * contract.lot_size
+        entry["error"] = ""
+        return True
+
+    def _place_entry_order(self, entry: dict) -> None:
+        key = entry.get("key", "")
+        attempts = int(entry.get("entry_attempts", 0))
+        if attempts >= max(1, self.cfg.entry_retry_attempts):
+            entry["status"] = "FAILED"
+            entry["error"] = f"entry failed after {attempts} attempts"
+            log.error("[%s] giving up: %s", key, entry["error"])
+            return
+        entry["entry_attempts"] = attempts + 1
+
+        if self.cfg.dry_run or self.client is None:
+            log.info(
+                "DRY-RUN [%s] would BUY %s lot(s) %s %s strike=%s qty=%s "
+                "(security_id=%s, expiry=%s)",
+                key, entry.get("quantity_lots"), entry.get("option_symbol"),
+                entry.get("option_type"), entry.get("strike"),
+                entry.get("dhan_quantity"), entry.get("security_id"),
+                entry.get("expiry"),
+            )
+            entry["entry_order_id"] = f"DRY-{key}"
+            entry["entry_order_status"] = "DRY_RUN"
+            entry["status"] = "OPEN"
+            return
+
+        try:
+            resp = self.client.place_order(
+                transaction_type="BUY",
+                exchange_segment=self.cfg.exchange_segment,
+                product_type=self.cfg.product_type,
+                order_type=self.cfg.order_type,
+                validity=self.cfg.validity,
+                security_id=entry["security_id"],
+                quantity=int(entry["dhan_quantity"]),
+                price=0.0,
+                correlation_id=_correlation("B", key),
+            )
+            entry["entry_order_id"] = str(resp.get("orderId") or "")
+            entry["entry_order_status"] = str(resp.get("orderStatus") or "")
+            entry["error"] = ""
+            entry["status"] = "OPEN"
+            self._bump_daily_orders()
+            log.info("[%s] BUY placed: orderId=%s status=%s %s %s strike=%s qty=%s",
+                     key, entry["entry_order_id"], entry["entry_order_status"],
+                     entry.get("option_symbol"), entry.get("option_type"),
+                     entry.get("strike"), entry.get("dhan_quantity"))
+        except DhanError as exc:
+            entry["error"] = f"entry order failed: {exc}"
+            entry["status"] = ("RETRY" if entry["entry_attempts"] < self.cfg.entry_retry_attempts
+                               else "FAILED")
+            log.error("[%s] %s", key, entry["error"])
+
+    # ----------------------------------------------------------------- exit
+    def _exit(self, key: str, entry: dict, reason: str,
+              closed: Optional[dict]) -> bool:
+        qty = int(entry.get("dhan_quantity") or 0)
+
+        if self.cfg.dry_run or self.client is None:
+            log.info("DRY-RUN [%s] would SELL %s qty=%s (reason=%s)",
+                     key, entry.get("security_id"), qty, reason)
+            entry["status"] = "EXITED"
+            entry["exit_reason"] = reason
+            entry["exit_order_id"] = f"DRY-X-{key}"
+            entry["exit_at"] = self.clock().isoformat()
+            self._record_framework_exit(entry, closed)
+            return True
+
+        # Safety: never create a short. Only sell when the broker shows a
+        # long position for this contract.
+        if not self._has_position(str(entry.get("security_id", "")), qty):
+            log.warning(
+                "[%s] No matching Dhan position for %s - marking exited "
+                "without selling", key, entry.get("security_id"),
+            )
+            entry["status"] = "EXITED"
+            entry["exit_reason"] = f"{reason} (no_open_position)"
+            entry["exit_at"] = self.clock().isoformat()
+            self._record_framework_exit(entry, closed)
+            return True
+
+        try:
+            resp = self.client.place_order(
+                transaction_type="SELL",
+                exchange_segment=self.cfg.exchange_segment,
+                product_type=self.cfg.product_type,
+                order_type=self.cfg.order_type,
+                validity=self.cfg.validity,
+                security_id=entry["security_id"],
+                quantity=qty,
+                price=0.0,
+                correlation_id=_correlation("S", key),
+            )
+            entry["status"] = "EXITED"
+            entry["exit_reason"] = reason
+            entry["exit_order_id"] = str(resp.get("orderId") or "")
+            entry["exit_order_status"] = str(resp.get("orderStatus") or "")
+            entry["exit_at"] = self.clock().isoformat()
+            entry["error"] = ""
+            self._bump_daily_orders()
+            self._record_framework_exit(entry, closed)
+            log.info("[%s] SELL placed: orderId=%s status=%s (reason=%s)",
+                     key, entry["exit_order_id"], entry["exit_order_status"], reason)
+            return True
+        except DhanError as exc:
+            entry["exit_error"] = str(exc)
+            log.error("[%s] exit order failed: %s (will retry next tick)", key, exc)
+            return False
+
+    @staticmethod
+    def _record_framework_exit(entry: dict, closed: Optional[dict]) -> None:
+        if not closed:
+            return
+        entry["framework_exit"] = {
+            "exit_price": closed.get("exit_price"),
+            "exit_time": closed.get("exit_time"),
+            "exit_reason": closed.get("exit_reason"),
+            "realized_pnl": closed.get("realized_pnl"),
+        }
+
+    # ------------------------------------------------------------------ run
+    def run(self) -> None:
+        log.info(
+            "Live order bridge | symbol=%s | expiry=%s | dry_run=%s | "
+            "source=%s", self.cfg.option_symbol, self.cfg.option_expiry,
+            self.cfg.dry_run,
+            self.cfg.execution_state_path or self.cfg.exports_dir,
+        )
+        if self.cfg.dry_run:
+            log.info("DRY RUN: no real orders will be sent to Dhan. "
+                     "Set BRIDGE_DRY_RUN=false (or use --live) to go live.")
+        while True:
+            try:
+                self.tick()
+            except KeyboardInterrupt:
+                raise
+            except Exception:
+                log.exception("tick failed")
+            _time.sleep(max(0.1, float(self.cfg.poll_seconds)))

@@ -1,0 +1,48 @@
+{
+  "description": "Comprehensive parameter optimization template with 15000+ combinations for exhaustive strategy tuning.",
+  "mode": "comprehensive",
+  "combinations": 15000,
+  "estimated_time": "12-24 hours depending on data size - recommended to run overnight",
+
+  "parameter_ranges": {
+    "ema_fast_period": [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14],
+    "ema_slow_period": [13, 15, 17, 19, 21, 23, 25, 26, 28, 30, 34],
+    "min_slope_degrees": [10, 15, 20, 25, 30, 35, 40, 45, 50],
+    "risk_reward_ratio": [0.8, 1.0, 1.2, 1.5, 1.8, 2.0, 2.5, 3.0, 3.5, 4.0, 5.0],
+    "atr_sl_mult": [0.3, 0.5, 0.8, 1.0, 1.2, 1.5, 2.0, 2.5],
+    "atr_tp_mult": [0.3, 0.5, 0.8, 1.0, 1.2, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0],
+    "big_body_multiplier": [0.8, 1.0, 1.2, 1.5, 1.8, 2.0, 2.5, 3.0]
+  },
+
+  "parameter_descriptions": {
+    "ema_fast_period": "Fast EMA period - shorter = more sensitive to price changes",
+    "ema_slow_period": "Slow EMA period - longer = smoother trend signal",
+    "min_slope_degrees": "Minimum slope angle for trend strength - higher = stronger trends required",
+    "risk_reward_ratio": "Risk/Reward ratio - higher = larger targets relative to stop loss",
+    "atr_sl_mult": "ATR multiplier for stop loss - higher = wider stops",
+    "atr_tp_mult": "ATR multiplier for take profit - higher = larger targets",
+    "big_body_multiplier": "Multiplier for big body candle detection - higher = stricter pattern criteria"
+  },
+
+  "usage_instructions": {
+    "step_1": "Run the application and select 'optimize' as the run plan",
+    "step_2": "Select 'custom' optimization mode",
+    "step_3": "Enter the parameter ranges from this template when prompted",
+    "step_4": "Choose a single timeframe for faster testing (e.g., 15min)",
+    "step_5": "Wait for optimization to complete - results saved to exports/parameter_optimization/"
+  },
+
+  "example_input": {
+    "Fast EMA periods": "7,8,9,10,11",
+    "Slow EMA periods": "13,15,17,19,21",
+    "Min slope degrees": "20,25,30,35,40",
+    "Risk/Reward ratios": "1.5,2.0,2.5,3.0",
+    "ATR SL multiplier": "0.8,1.0,1.2,1.5",
+    "ATR TP multiplier": "0.8,1.0,1.2,1.5,2.0"
+  },
+
+  "quick_start": {
+    "description": "For quick testing, use the built-in 'full' mode instead of custom",
+    "command": "Select 'full' when prompted for optimization mode"
+  }
+}

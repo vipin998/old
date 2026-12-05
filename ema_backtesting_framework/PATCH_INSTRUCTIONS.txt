@@ -1,0 +1,138 @@
+PATCH INSTRUCTIONS FOR YOUR APPLICATION.PY
+========================================
+
+1) Put stability_engine.py in the same folder as your application.py OR in your src folder.
+
+2) Add import near the top of application.py:
+
+from stability_engine import StabilityEngineMixin, PF_CAP
+
+If you put it inside src, use:
+
+from src.stability_engine import StabilityEngineMixin, PF_CAP
+
+3) Change your class line from:
+
+class Application:
+
+To:
+
+class Application(StabilityEngineMixin):
+
+4) In _run_all_presets(), replace this block:
+
+    best = optimizer.best(summary_df, cfg)
+    if best:
+        results.append({
+            "preset": key,
+            "label": label,
+            "best_tf": best.get("timeframe"),
+            "win_rate_pct": float(best.get("win_rate_pct", 0)),
+            "total_trades": int(best.get("total_trades", 0)),
+            "total_pnl": float(best.get("total_pnl", 0)),
+            "profit_factor": float(best.get("profit_factor", 0) or 0),
+            "export_dir": export_dir,
+        })
+
+With:
+
+    best = optimizer.best(summary_df, cfg)
+    if best:
+        best_tf = best.get("timeframe")
+        closed_df = self._closed_trades_df(trades_by_tf, timeframe=best_tf)
+        if closed_df.empty:
+            closed_df = self._closed_trades_df(trades_by_tf, timeframe=None)
+
+        stability_metrics = self._compute_stability_metrics(closed_df)
+        pf = self._safe_float(best.get("profit_factor", 0), 0.0)
+
+        results.append({
+            "preset": key,
+            "label": label,
+            "best_tf": best_tf,
+            "win_rate_pct": float(best.get("win_rate_pct", 0)),
+            "total_trades": int(best.get("total_trades", 0)),
+            "total_pnl": float(best.get("total_pnl", 0)),
+            "profit_factor": min(pf, PF_CAP),
+            "export_dir": export_dir,
+            "_stability_metrics": stability_metrics,
+        })
+
+5) In _run_all_presets(), replace your ranking section:
+
+    snapshot_ranked = sorted(...)
+    snapshot_winner_key = ...
+    win_counts = ...
+    for r in snapshot_ranked: ...
+    ranked = sorted(...)
+
+With:
+
+    snapshot_ranked = sorted(
+        results,
+        key=lambda r: (
+            min(self._safe_float(r.get("profit_factor", 0)), PF_CAP),
+            r.get("win_rate_pct", 0),
+            r.get("total_trades", 0),
+            r.get("total_pnl", 0),
+        ),
+        reverse=True,
+    )
+
+    snapshot_winner_key = str(snapshot_ranked[0]["preset"]) if snapshot_ranked else None
+    win_counts = self._update_preset_winner_history(base_dir, snapshot_winner_key, live_mode)
+
+    for r in snapshot_ranked:
+        r["times_first"] = int(win_counts.get(str(r["preset"]), 0))
+
+    compare_df = self._apply_stability_engine_to_results(
+        snapshot_ranked,
+        base_dir=base_dir,
+        live_mode=live_mode,
+    )
+
+    ranked = compare_df.to_dict("records")
+
+6) Make sure this part is changed:
+
+    compare_df = pd.DataFrame(ranked)
+    compare_path = os.path.join(base_dir, "preset_comparison.csv")
+    compare_df.to_csv(compare_path, index=False)
+
+To:
+
+    compare_path = os.path.join(base_dir, "preset_comparison.csv")
+    compare_df.to_csv(compare_path, index=False)
+
+7) Change comparison title to:
+
+    sort_desc = (
+        "PRESET COMPARISON - STABILITY ENGINE "
+        "(sorted by status, smoothed_score, confidence, pf_20, expectancy_20, total_pnl)"
+    )
+
+8) Replace WINNER print with:
+
+    print(f"WINNER{tag}: Preset [{winner['preset']}] {winner['label']} | "
+          f"STATUS={winner.get('status', 'NA')} | "
+          f"SCORE={float(winner.get('smoothed_score', 0)):.2f} | "
+          f"SIZE={float(winner.get('size_multiplier', 0)):.2f}x | "
+          f"TF={winner['best_tf']} | "
+          f"WR20={float(winner.get('wr_20', 0)):.2f}% | "
+          f"PF20={float(winner.get('pf_20', 0)):.2f} | "
+          f"EXP20={float(winner.get('expectancy_20', 0)):.2f} | "
+          f"DD={float(winner.get('current_dd', 0)):.2f} | "
+          f"LossStreak={int(winner.get('loss_streak', 0))} | "
+          f"Reason={winner.get('status_reason', '')}")
+
+9) Important bug fix in _summarize_open_positions_by_preset():
+
+Replace:
+
+    sl_val = preset_config[3] if preset_config[3] is not None else 0.0
+    target_val = preset_config[4] if preset_config[4] is not None else 0.0
+
+With:
+
+    sl_val = preset_config[2] if preset_config[2] is not None else 0.0
+    target_val = preset_config[3] if preset_config[3] is not None else 0.0

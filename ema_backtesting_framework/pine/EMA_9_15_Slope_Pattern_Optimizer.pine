@@ -1,0 +1,136 @@
+//@version=5
+strategy("EMA 9/15 Slope + Pattern + ATR exits (v13)", overlay=true, pyramiding=0)
+
+fastLen   = input.int(9,  "Fast EMA", minval=1)
+slowLen   = input.int(15, "Slow EMA", minval=1)
+minSlope  = input.float(30.0, "Min slope (degrees)", step=0.5)
+reqAlign  = input.bool(true,  "Require EMA alignment")
+avoidSide = input.bool(true,  "Avoid sideways (EMA gap filter)")
+allowShort= input.bool(true,  "Allow short")
+
+useATR    = input.bool(true, "Use ATR-based SL/TP")
+atrLen    = input.int(14, "ATR period")
+atrSLm    = input.float(1.5, "ATR SL multiplier", step=0.1)
+atrTPm    = input.float(0.6, "ATR TP multiplier (smaller = higher win rate)", step=0.1)
+
+useCandleRR = input.bool(false, "Use candle-range RR instead")
+rr        = input.float(2.0, "RR (candle-range)", step=0.1)
+
+confirmNextBar = input.bool(true, "Next-bar confirmation entry")
+bodyMult  = input.float(1.5, "Big body multiplier", step=0.1)
+
+emaFast = ta.ema(close, fastLen)
+emaSlow = ta.ema(close, slowLen)
+emaFastSlope = math.degrees(math.atan(emaFast - emaFast[1]))
+emaSlowSlope = math.degrees(math.atan(emaSlow - emaSlow[1]))
+atr = ta.atr(atrLen)
+
+body  = math.abs(close - open)
+upper = high - math.max(open, close)
+lower = math.min(open, close) - low
+avgBody = ta.sma(body, 10)
+
+bull = close > open
+bear = close < open
+pbull = bull[1]
+pbear = bear[1]
+
+bullPin = bull and (lower >= body * 2.0) and (upper <= body * 0.75)
+bearPin = bear and (upper >= body * 2.0) and (lower <= body * 0.75)
+
+bullEng = bull and pbear and (open <= close[1]) and (close >= open[1])
+bearEng = bear and pbull and (open >= close[1]) and (close <= open[1])
+
+bullBig = bull and (body >= avgBody * bodyMult)
+bearBig = bear and (body >= avgBody * bodyMult)
+
+bullPattern = bullPin ? "Bullish Pin Bar" : bullEng ? "Bullish Engulfing" : bullBig ? "Bullish Big Body" : ""
+bearPattern = bearPin ? "Bearish Pin Bar" : bearEng ? "Bearish Engulfing" : bearBig ? "Bearish Big Body" : ""
+
+upTrend   = (emaFastSlope >= minSlope) and (emaSlowSlope >= minSlope)
+downTrend = (emaFastSlope <= -minSlope) and (emaSlowSlope <= -minSlope)
+
+if reqAlign
+    upTrend := upTrend and (emaFast > emaSlow)
+    downTrend := downTrend and (emaFast < emaSlow)
+
+if avoidSide
+    gap = math.abs(emaFast - emaSlow)
+    minGap = ta.stdev(close, 10) * 0.05
+    upTrend := upTrend and (gap > minGap)
+    downTrend := downTrend and (gap > minGap)
+
+longSignal  = upTrend and (bullPattern != "")
+shortSignal = allowShort and downTrend and (bearPattern != "")
+
+longTrig  = high
+shortTrig = low
+
+candleRisk = high - low
+
+longSL_atr  = longTrig - atr * atrSLm
+longTP_atr  = longTrig + atr * atrTPm
+shortSL_atr = shortTrig + atr * atrSLm
+shortTP_atr = shortTrig - atr * atrTPm
+
+longSL_rr  = low
+longTP_rr  = high + candleRisk * rr
+shortSL_rr = high
+shortTP_rr = low - candleRisk * rr
+
+longSL  = useCandleRR ? longSL_rr : longSL_atr
+longTP  = useCandleRR ? longTP_rr : longTP_atr
+shortSL = useCandleRR ? shortSL_rr : shortSL_atr
+shortTP = useCandleRR ? shortTP_rr : shortTP_atr
+
+var float pLE = na
+var float pLS = na
+var float pLT = na
+var string pLTAG = ""
+
+var float pSE = na
+var float pSS = na
+var float pST = na
+var string pSTAG = ""
+
+if confirmNextBar
+    if longSignal
+        pLE := longTrig
+        pLS := longSL
+        pLT := longTP
+        pLTAG := bullPattern
+    if shortSignal
+        pSE := shortTrig
+        pSS := shortSL
+        pST := shortTP
+        pSTAG := bearPattern
+
+    if not na(pLE)
+        if high >= pLE
+            strategy.entry("L", strategy.long, comment=pLTAG)
+            strategy.exit("L-ex", "L", stop=pLS, limit=pLT)
+        pLE := na
+        pLS := na
+        pLT := na
+        pLTAG := ""
+
+    if not na(pSE)
+        if low <= pSE
+            strategy.entry("S", strategy.short, comment=pSTAG)
+            strategy.exit("S-ex", "S", stop=pSS, limit=pST)
+        pSE := na
+        pSS := na
+        pST := na
+        pSTAG := ""
+else
+    if longSignal
+        strategy.entry("L", strategy.long, comment=bullPattern)
+        strategy.exit("L-ex", "L", stop=longSL, limit=longTP)
+    if shortSignal
+        strategy.entry("S", strategy.short, comment=bearPattern)
+        strategy.exit("S-ex", "S", stop=shortSL, limit=shortTP)
+
+plot(emaFast, color=color.new(color.teal, 0), linewidth=2)
+plot(emaSlow, color=color.new(color.orange, 0), linewidth=2)
+plotshape(longSignal, style=shape.triangleup, color=color.new(color.lime, 0), size=size.tiny, location=location.belowbar, text="L")
+plotshape(shortSignal, style=shape.triangledown, color=color.new(color.red, 0), size=size.tiny, location=location.abovebar, text="S")

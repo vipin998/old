@@ -1,0 +1,278 @@
+{
+  "description": "BacktestConfig parameter schema — defines valid ranges and constraints.",
+  "fields": {
+    "symbol":              { "type": "str", "required": true, "min_len": 1 },
+    "start_date":          { "type": "str", "required": true, "min_len": 1 },
+    "end_date":            { "type": "str", "required": true, "min_len": 1 },
+    "timeframe":           { "type": "TimeFrame", "required": false },
+    "strategy_type":       { "type": "str", "allowed": ["EMA"] },
+    "initial_capital":     { "type": "float", "min": 0 },
+    "quantity":            { "type": "int",   "min": 0 },
+    "ema_fast_period":     { "type": "int",   "min": 2,    "max": 200 },
+    "ema_slow_period":     { "type": "int",   "min": 3,    "max": 500 },
+    "min_slope_degrees":   { "type": "float", "min": 0.0,  "max": 90.0 },
+    "risk_reward_ratio":   { "type": "float", "min": 0.0,  "max": 100.0 },
+    "big_body_multiplier": { "type": "float", "min": 0.1,  "max": 10.0 },
+    "atr_sl_mult":         { "type": "float", "min": 0.0,  "max": 20.0 },
+    "atr_tp_mult":         { "type": "float", "min": 0.0,  "max": 20.0 },
+    "atr_period":          { "type": "int",   "min": 1,    "max": 200 },
+    "atr_time_window_minutes": { "type": "int", "min": 1,  "max": 1440 },
+    "min_trades_for_ranking":  { "type": "int", "min": 0,  "max": 10000 },
+    "zero_trade_handling":       { "type": "str", "allowed": ["observe", "off", "skip"] },
+    "zero_trade_min_bars_warning": { "type": "bool" },
+    "safe_division_enabled":    { "type": "bool" },
+    "session_output_mode":      { "type": "str", "allowed": ["timestamped_dir", "append", "overwrite"] },
+    "trade_id_style":           { "type": "str", "allowed": ["uuid_short", "session_seq", "timestamp"] },
+    "auto_archive_old_sessions":    { "type": "bool" },
+    "session_metadata_in_csv":  { "type": "bool" },
+    "backtest_loop_style":      { "type": "str", "allowed": ["iterrows", "itertuples", "numpy"] },
+    "reset_index_before_backtest":  { "type": "bool" },
+    "index_integrity_check":    { "type": "bool" },
+    "bar_count_consistency_check":  { "type": "bool" },
+    "cooldown_bars":       { "type": "int",   "min": 0,    "max": 500 },
+    "min_bars_between_trades": { "type": "int", "min": 0,  "max": 500 },
+    "max_same_direction_losses": { "type": "int", "min": 0, "max": 100 },
+    "direction_lock_minutes": { "type": "int", "min": 0, "max": 1440 },
+    "slippage_pct":        { "type": "float", "min": 0.0,  "max": 10.0 },
+    "slippage_points":     { "type": "float", "min": 0.0,  "max": 1000.0 },
+    "transaction_cost_pct": { "type": "float", "min": 0.0, "max": 10.0 },
+    "transaction_cost_fixed": { "type": "float", "min": 0.0, "max": 10000.0 },
+    "target_win_rate_pct": { "type": "float", "min": 0.0,  "max": 100.0 },
+    "trend_strength_mult": { "type": "float", "min": 0.0,  "max": 10.0 },
+    "pattern_position_atr_mult": { "type": "float", "min": 0.0, "max": 20.0 },
+    "sl_buffer_mult":      { "type": "float", "min": 0.0,  "max": 5.0 },
+    "swing_lookback":      { "type": "int",   "min": 1,    "max": 100 },
+    "min_range_atr_mult":  { "type": "float", "min": 0.0,  "max": 10.0 },
+    "min_atr_filter":      { "type": "float", "min": 0.0,  "max": 100000.0 },
+    "absolute_min_slope":  { "type": "float", "min": 0.0,  "max": 90.0 },
+    "stagnation_bars":     { "type": "int",   "min": 1,    "max": 1000 },
+    "breakout_lookback_bars": { "type": "int", "min": 1,   "max": 500 },
+    "pullback_max_distance_atr": { "type": "float", "min": 0.0, "max": 20.0 },
+    "pattern_free_strength_mult": { "type": "float", "min": 0.0, "max": 10.0 },
+    "pattern_free_max_extension_atr": { "type": "float", "min": 0.0, "max": 20.0 },
+    "pattern_free_momentum_lead": { "type": "bool" },
+    "crossover_min_slope": { "type": "float", "min": 0.0,  "max": 90.0 },
+    "htf_lag_bars":        { "type": "int",   "min": 0,    "max": 10 },
+    "min_trend_bars":      { "type": "int",   "min": 0,    "max": 100 },
+    "slope_acceleration_lookback": { "type": "int", "min": 0, "max": 100 },
+    "num_workers":         { "type": "int",   "min": 1,    "max": 64 },
+    "json_strict_parse":           { "type": "bool" },
+    "json_schema_validate":        { "type": "bool" },
+    "json_encoding_autodetect":    { "type": "bool" },
+    "json_preflight_combinations": { "type": "int", "min": 0, "max": 10000 },
+    "nan_guard_ffill_limit":   { "type": "int", "min": 0,  "max": 100 },
+    "nan_guard_max_nan_pct":   { "type": "float", "min": 0.0, "max": 100.0 },
+    "nan_guard_min_warmup_mult": { "type": "int", "min": 1, "max": 10 },
+    "warmup_multiplier":    { "type": "float", "min": 0.0,  "max": 10.0 },
+    "min_warmup_bars":      { "type": "int",   "min": 0,    "max": 1000 },
+    "warmup_min_trade_bars": { "type": "int",  "min": 0,    "max": 10000 },
+    "warmup_ema_mult":      { "type": "float", "min": 0.0,  "max": 10.0 },
+    "warmup_atr_mult":      { "type": "float", "min": 0.0,  "max": 10.0 },
+    "warmup_rsi_mult":      { "type": "float", "min": 0.0,  "max": 10.0 },
+    "warmup_macd_mult":     { "type": "float", "min": 0.0,  "max": 10.0 },
+    "warmup_adx_mult":      { "type": "float", "min": 0.0,  "max": 10.0 },
+    "warmup_kama_mult":     { "type": "float", "min": 0.0,  "max": 10.0 },
+    "live_poll_interval_sec": { "type": "int", "min": 1,    "max": 3600 },
+    "live_eod_early_resolve_seconds": { "type": "int", "min": 0, "max": 300 },
+    "live_forming_bar_alert_range_mult": { "type": "float", "min": 1.0, "max": 20.0 },
+    "price_comparison_tolerance": { "type": "float", "min": 0.0, "max": 1.0 },
+    "tp_gap_threshold_pct": { "type": "float", "min": 0.0, "max": 10.0 },
+    "max_partial_exits_per_bar": { "type": "int", "min": 1, "max": 100 },
+    "confirmation_trigger_pct": { "type": "float", "min": 0.0, "max": 10.0 },
+    "evaluation_mode":      { "type": "str",  "allowed": ["signals", "trades", "both"] },
+    "data_source":          { "type": "str",  "allowed": ["dhan", "dhan_live_feed", "dhan_replay", "historical_replay", "replay", "csv", "mock"] },
+    "eod_time":             { "type": "str",  "min_len": 1 },
+    "live_feed_enabled":    { "type": "bool" },
+    "live_feed_mode":       { "type": "str",  "allowed": ["snapshot", "incremental"] },
+    "live_feed_warmup_days": { "type": "int", "min": 0, "max": 365 },
+    "live_feed_feed_mode":  { "type": "str",  "allowed": ["ticker", "quote", "full"] },
+    "live_feed_trigger_tf": { "type": "str",  "min_len": 1 },
+    "live_feed_recompute_on": { "type": "str", "allowed": ["bar_close", "interval"] },
+    "live_feed_recompute_interval_sec": { "type": "int", "min": 1, "max": 86400 },
+    "live_feed_run_until":  { "type": "str",  "min_len": 1 },
+    "live_feed_use_rest_reconcile": { "type": "bool" },
+    "live_feed_rest_reconcile_retries": { "type": "int", "min": 0, "max": 10 },
+    "live_feed_stale_tick_timeout_sec": { "type": "int", "min": 1, "max": 3600 },
+    "live_feed_reconnect_max_attempts": { "type": "int", "min": 0, "max": 100 },
+    "live_feed_reconnect_backoff_sec": { "type": "float", "min": 0.0, "max": 3600.0 },
+    "live_feed_reconnect_backoff_max_sec": { "type": "float", "min": 0.0, "max": 3600.0 },
+    "live_feed_persist_ticks": { "type": "bool" },
+    "live_feed_persist_bars":  { "type": "bool" },
+    "live_feed_reconcile_tolerance_pts": { "type": "float", "min": 0.0, "max": 100.0 },
+    "live_feed_max_memory_bars": { "type": "int", "min": 100, "max": 1000000 },
+    "live_feed_keep_last_runs": { "type": "int", "min": 0, "max": 1000 },
+    "live_feed_include_warmup_trades": { "type": "bool" },
+    "run_plan":             { "type": "str",  "allowed": ["single", "gradual", "optimize"] },
+    "confirmation_entry_mode": { "type": "str", "allowed": ["next_bar_open", "trigger_breach", "next_bar_close"] },
+    "confirmation_timeout":    { "type": "str", "allowed": ["one_bar", "two_bars", "no_timeout"] },
+    "multi_tp_gap_resolution": { "type": "str", "allowed": ["fill_at_first_available", "sequential", "ignore_gap"] },
+    "exit_resolution_order":   { "type": "str", "allowed": ["most_conservative", "ohlc_chronological", "conservative", "optimistic", "ohlc_traversal", "neutral", "split"] },
+    "normalization_mode":      { "type": "str", "allowed": ["none", "expanding", "rolling", "full_illegal"] },
+    "backtest_isolation_mode": { "type": "str", "allowed": ["strict", "shared", "minimal"] },
+    "state_isolation_mode":    { "type": "str", "allowed": ["strict", "cache_only", "none"] },
+    "stability_per_preset_fresh_state": { "type": "bool" },
+    "stability_state_isolation_test":   { "type": "bool" },
+    "stability_immutable_score":        { "type": "bool" },
+    "mtf_merge_asof_direction": { "type": "str", "allowed": ["backward", "forward", "nearest"] },
+    "resample_label":          { "type": "str", "allowed": ["left", "right"] },
+    "resample_closed":         { "type": "str", "allowed": ["left", "right"] },
+    "data_integrity_check_enabled": { "type": "bool" },
+    "data_completeness_min_pct":    { "type": "float", "min": 0.0,  "max": 100.0 },
+    "data_price_spike_pct":         { "type": "float", "min": 0.0,  "max": 50.0 },
+    "data_zero_volume_streak_max":  { "type": "int",   "min": 0,    "max": 10000 },
+    "data_ohlc_consistency_check":  { "type": "bool" },
+    "date_max_future_window_days":  { "type": "int", "min": 0,    "max": 365 },
+    "date_auto_trim_future":        { "type": "bool" },
+    "date_empty_near_present_window_days": { "type": "int", "min": 0, "max": 30 },
+    "trade_validate_sl_tp":         { "type": "bool" },
+    "fallback_sl_pct":              { "type": "float", "min": 0.0,  "max": 1.0 },
+    "min_sl_distance_points":       { "type": "float", "min": 0.0,  "max": 10000.0 },
+    "ema_seed_first_valid":         { "type": "bool" },
+    "ema_adjust_true":              { "type": "bool" },
+    "ema_nan_check_post":           { "type": "bool" },
+    "indicator_dag_mode":                { "type": "bool" },
+    "indicator_freshness_check":         { "type": "bool" },
+    "indicator_dependency_validation":   { "type": "bool" }
+  },
+
+  "cross_parameter_rules": {
+    "atr_tp_mult_gte_atr_sl_mult": {
+      "condition": "use_atr_sl_tp == True",
+      "check": "atr_tp_mult < atr_sl_mult",
+      "level": "warning",
+      "message": "ATR TP multiplier ({atr_tp_mult}) < ATR SL multiplier ({atr_sl_mult}) -- negative R:R, strategy mathematically cannot be profitable"
+    },
+    "ema_fast_lt_ema_slow": {
+      "condition": "",
+      "check": "ema_fast_period >= ema_slow_period",
+      "level": "error",
+      "message": "Fast EMA period ({ema_fast_period}) must be less than Slow EMA period ({ema_slow_period})"
+    },
+    "atr_tp_mult_range": {
+      "condition": "use_atr_sl_tp == True",
+      "check": "hasattr(timeframe, 'value') and timeframe.value == '1d' and atr_tp_mult > 10.0",
+      "level": "warning",
+      "message": "ATR TP multiplier {atr_tp_mult}x on daily timeframe — target may be impossible within a single session"
+    },
+    "cooldown_negative": {
+      "condition": "",
+      "check": "cooldown_bars < 0",
+      "level": "error",
+      "message": "Cooldown bars ({cooldown_bars}) cannot be negative"
+    },
+    "slippage_negative": {
+      "condition": "",
+      "check": "slippage_pct < 0",
+      "level": "error",
+      "message": "Slippage percentage ({slippage_pct}) cannot be negative"
+    },
+    "fixed_cost_negative": {
+      "condition": "",
+      "check": "transaction_cost_fixed < 0",
+      "level": "error",
+      "message": "Fixed transaction cost ({transaction_cost_fixed}) cannot be negative"
+    },
+    "transaction_cost_pct_negative": {
+      "condition": "",
+      "check": "transaction_cost_pct < 0",
+      "level": "error",
+      "message": "Transaction cost percentage ({transaction_cost_pct}) cannot be negative"
+    },
+    "max_positions_no_trail": {
+      "condition": "",
+      "check": "trailing_stop.get('enabled', False) == False and quantity > 1",
+      "level": "warning",
+      "message": "quantity={quantity} with no trailing stop enabled — multiple positions without an exit plan"
+    },
+    "partial_exit_zero_pct": {
+      "condition": "",
+      "check": "partial_exits.get('enabled', False) == True and partial_exits.get('levels', []) == []",
+      "level": "warning",
+      "message": "Partial exits enabled but no levels configured"
+    },
+    "volatility_sl_no_mult": {
+      "condition": "",
+      "check": "volatility_sl_adjust == True and sl_buffer_mult <= 0",
+      "level": "warning",
+      "message": "Volatility-adaptive SL enabled but sl_buffer_mult is 0 — no widening effect"
+    },
+    "breakout_no_lookback": {
+      "condition": "",
+      "check": "allow_breakout_entry == True and breakout_lookback_bars <= 0",
+      "level": "error",
+      "message": "Breakout entry enabled but breakout_lookback_bars <= 0"
+    },
+    "atr_period_zero": {
+      "condition": "use_atr_sl_tp == True",
+      "check": "atr_period <= 0",
+      "level": "error",
+      "message": "ATR period ({atr_period}) must be > 0 when ATR-based SL/TP is enabled"
+    },
+    "tight_stop_1m": {
+      "condition": "",
+      "check": "hasattr(timeframe, 'value') and str(timeframe.value).startswith('1min') and use_atr_sl_tp == True and atr_sl_mult < 1.0",
+      "level": "warning",
+      "message": "ATR SL multiplier {atr_sl_mult} < 1.0 on 1m timeframe — stop may be too tight for 1-minute noise"
+    },
+    "initial_capital_zero": {
+      "condition": "",
+      "check": "initial_capital <= 0",
+      "level": "error",
+      "message": "Initial capital ({initial_capital}) must be greater than 0"
+    },
+    "quantity_zero": {
+      "condition": "",
+      "check": "quantity <= 0",
+      "level": "error",
+      "message": "Quantity ({quantity}) must be greater than 0"
+    },
+    "num_workers_range": {
+      "condition": "",
+      "check": "num_workers < 1 or num_workers > 64",
+      "level": "warning",
+      "message": "num_workers={num_workers} is outside recommended range [1, 64]"
+    },
+    "min_trend_requires_slope": {
+      "condition": "",
+      "check": "min_trend_bars > 0 and min_slope_degrees <= 0",
+      "level": "warning",
+      "message": "min_trend_bars={min_trend_bars} requires trend duration but min_slope_degrees=0 — entry may fire on flat EMAs"
+    },
+    "high_wr_no_atr": {
+      "condition": "",
+      "check": "high_winrate_mode == True and use_atr_sl_tp == False",
+      "level": "warning",
+      "message": "High win-rate mode enabled but ATR SL/TP is off — tight targets work best with ATR-based sizing"
+    },
+    "no_direction_allowed": {
+      "condition": "",
+      "check": "allow_long == False and allow_short == False",
+      "level": "error",
+      "message": "Both allow_long and allow_short are False — no trade direction allowed"
+    },
+    "resample_lookahead_warning": {
+      "condition": "",
+      "check": "resample_label != 'right' or resample_closed != 'right'",
+      "level": "error",
+      "message": "resample_label={resample_label} resample_closed={resample_closed} — must both be 'right' to prevent lookahead bias"
+    },
+    "mtf_merge_direction_danger": {
+      "condition": "",
+      "check": "mtf_merge_asof_direction != 'backward'",
+      "level": "warning",
+      "message": "mtf_merge_asof_direction='{mtf_merge_asof_direction}' — should be 'backward' for backtesting to avoid lookahead bias"
+    },
+    "normalization_danger": {
+      "condition": "",
+      "check": "normalization_mode == 'full_illegal'",
+      "level": "error",
+      "message": "normalization_mode='full_illegal' — full-dataset normalization will leak future data into backtest"
+    },
+    "target_rr_mismatch": {
+      "condition": "use_atr_sl_tp == True",
+      "check": "risk_reward_ratio > 0 and atr_sl_mult > 0 and abs((atr_tp_mult / atr_sl_mult) - risk_reward_ratio) > 0.5",
+      "level": "warning",
+      "message": "risk_reward_ratio={risk_reward_ratio} does not match ATR ratio atr_tp/atr_sl={atr_tp_div_atr_sl:.2f} -- legacy and ATR settings are inconsistent"
+    }
+  }
+}

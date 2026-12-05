@@ -1,0 +1,54 @@
+PRESET RANKING RULES (stability_engine.py)
+============================================
+
+Trade Count Thresholds:
+  OBSERVE:  closed_trades < 8         (too few to judge)
+  ACTIVATE: closed_trades >= 15       (enough for reliability)
+  IDEAL:    closed_trades >= 40       (intraday sweet spot)
+
+Rolling Windows:
+  Short:   10 trades (fast reaction)
+  Medium:  30 trades (current session)
+  Long:    60 trades (same-day structure)
+
+Profit Factor Thresholds:
+  OFF:         pf_20 < 0.85        (pf_20 below warning threshold)
+  WARNING:     pf_20 0.85-1.10    (mixed / weak)
+  ACTIVE:      pf_20 >= 1.10      (edge confirmed)
+  ACTIVE+strong: pf_20 >= 1.40 AND confidence >= 0.50
+  PF_CAP:      4.0                (extreme PF capped to avoid overfit)
+
+Risk Limits:
+  Max loss streak:        6 trades
+  Max concentration:      60% of profit from single trade
+  Max DD multiplier:      2.0x (current_dd > 2x max_dd -> OFF)
+
+Scoring:
+  Switch gap:      1.12    (smoothing prevents flip-flop)
+  Smooth alpha:    0.45    (more weight to recent data)
+
+Daily Risk:
+  Max loss limit:  -10,000
+
+Status Determination:
+  ACTIVE:  closed_trades >= 15, pf_20 >= 1.10, expectancy_20 > 0,
+           loss_streak < 6, no OFF conditions
+  WARNING: pf_20 0.85-1.10, or mixed conditions,
+           or short-term good but medium-term weak
+  OBSERVE: closed_trades < 15, or < 8 for first check
+  OFF:     pf_20 < 0.85, or expectancy_20 < 0, or loss_streak >= 6,
+           or drawdown abnormal, or concentration > 60%
+
+Size Multiplier:
+  ACTIVE strong (pf_20 >= 1.40, confidence >= 0.50): 1.00x
+  ACTIVE normal:                                       0.50x
+  WARNING:                                              0.25x
+  OBSERVE / OFF:                                       0.00x
+
+Ranking Order (primary sort):
+  1. Status priority (ACTIVE > WARNING > OBSERVE > OFF)
+  2. Smoothed score
+  3. Confidence
+  4. pf_20
+  5. expectancy_20
+  6. total_pnl

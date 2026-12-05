@@ -1,0 +1,78 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Optimization Template Schema",
+  "description": "Validates config/full_optimization_template.json before parameter optimization starts.",
+  "type": "object",
+  "required": ["parameter_ranges"],
+  "additionalProperties": true,
+  "properties": {
+    "description": { "type": "string" },
+    "mode": { "type": "string" },
+    "combinations": { "type": "integer", "minimum": 1 },
+    "estimated_time": { "type": "string" },
+    "parameter_ranges": {
+      "type": "object",
+      "properties": {
+        "ema_fast_period": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "integer", "minimum": 2, "maximum": 200 }
+        },
+        "ema_slow_period": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "integer", "minimum": 3, "maximum": 500 }
+        },
+        "min_slope_degrees": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "number", "minimum": 0.0, "maximum": 90.0 }
+        },
+        "risk_reward_ratio": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "number", "minimum": 0.0, "maximum": 100.0 }
+        },
+        "atr_sl_mult": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "number", "minimum": 0.0, "maximum": 20.0 }
+        },
+        "atr_tp_mult": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "number", "minimum": 0.0, "maximum": 20.0 }
+        },
+        "big_body_multiplier": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "number", "minimum": 0.1, "maximum": 10.0 }
+        },
+        "min_trend_bars": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "integer", "minimum": 0, "maximum": 100 }
+        },
+        "sl_buffer_mult": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "number", "minimum": 0.0, "maximum": 5.0 }
+        },
+        "swing_lookback": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "integer", "minimum": 1, "maximum": 100 }
+        },
+        "min_range_atr_mult": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "number", "minimum": 0.0, "maximum": 10.0 }
+        }
+      }
+    },
+    "parameter_descriptions": { "type": "object" },
+    "usage_instructions": { "type": "object" },
+    "example_input": { "type": "object" },
+    "quick_start": { "type": "object" }
+  }
+}

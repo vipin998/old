@@ -1,0 +1,106 @@
+"""Configuration for the optionchain live-order bridge.
+
+Values come from environment variables; ``.env`` / ``.env.local`` /
+``.env.example`` files in the project root (or CWD) are loaded as fallbacks
+(existing environment variables always win).
+
+Every bridge setting can be overridden with a ``BRIDGE_*`` environment
+variable, e.g. ``BRIDGE_DRY_RUN=false``, ``BRIDGE_OPTION_SYMBOL=BANKNIFTY``.
+Dhan credentials use the same names as the EMA framework
+(``DHAN_CLIENT_ID`` / ``DHAN_ACCESS_TOKEN``).
+"""
+
+import os
+from dataclasses import dataclass, fields
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+DEFAULT_EXPORTS_DIR = r"C:\Users\ADMIN\Desktop\old\ema_backtesting_framework\exports"
+
+
+def _project_root() -> Path:
+    return Path(__file__).resolve().parent.parent.parent
+
+
+def _load_env_files() -> None:
+    candidates = [
+        Path.cwd() / ".env",
+        Path.cwd() / ".env.local",
+        Path.cwd() / ".env.example",
+        _project_root() / ".env",
+        _project_root() / ".env.local",
+        _project_root() / ".env.example",
+    ]
+    for path in candidates:
+        if path.is_file():
+            load_dotenv(path, override=False)
+
+
+@dataclass
+class BridgeConfig:
+    """Live-order bridge settings."""
+
+    # Dhan credentials (shared names with the EMA framework)
+    dhan_client_id: str = ""
+    dhan_access_token: str = ""
+
+    # Where the framework writes its live exports
+    exports_dir: str = DEFAULT_EXPORTS_DIR
+    # Explicit execution_state JSON path; auto-detected when empty
+    execution_state_path: str = ""
+
+    # Bridge state location
+    state_dir: str = "data"
+    scrip_master_cache_dir: str = ""  # defaults to state_dir
+    scrip_master_url: str = "https://images.dhan.co/api-data/api-scrip-master.csv"
+
+    # Option contract selection
+    option_symbol: str = "NIFTY"
+    option_expiry: str = "weekly"  # "weekly" | DD-MMM-YYYY | YYYY-MM-DD
+    option_expiry_max_days: int = 8
+    strike_tolerance: float = 50.0  # points up/down around entry_price
+    default_lot_size: int = 75      # fallback when scrip master is unavailable
+
+    # Order parameters
+    exchange_segment: str = "NSE_FNO"
+    product_type: str = "INTRADAY"
+    order_type: str = "MARKET"
+    validity: str = "DAY"
+
+    # Loop / safety
+    poll_seconds: float = 10.0
+    once: bool = False
+    dry_run: bool = True            # NEVER place real orders unless set false
+    max_open_positions: int = 3
+    max_daily_orders: int = 20
+    entry_retry_attempts: int = 3
+    eod_square_off: bool = True
+    eod_square_off_time: str = "15:20"  # IST
+
+    @classmethod
+    def load(cls) -> "BridgeConfig":
+        _load_env_files()
+        cfg = cls()
+        for f in fields(cls):
+            env = os.getenv(f"BRIDGE_{f.name.upper()}", None)
+            if env is None:
+                continue
+            default = f.default
+            if isinstance(default, bool):
+                setattr(cfg, f.name, env.strip().lower() in ("1", "true", "yes", "on"))
+            elif isinstance(default, int):
+                try:
+                    setattr(cfg, f.name, int(env))
+                except ValueError:
+                    pass
+            elif isinstance(default, float):
+                try:
+                    setattr(cfg, f.name, float(env))
+                except ValueError:
+                    pass
+            else:
+                setattr(cfg, f.name, env)
+        cfg.dhan_client_id = os.getenv("DHAN_CLIENT_ID", "").strip()
+        cfg.dhan_access_token = os.getenv("DHAN_ACCESS_TOKEN", "").strip()
+        return cfg

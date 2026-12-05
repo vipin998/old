@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+*.pyc
+exports/*.csv
+exports/*.txt
+.env
+!.env.example

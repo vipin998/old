@@ -1,0 +1,113 @@
+{
+  "description": "Profit-max trend-runner preset: widens the fixed target with candle-pattern conviction, ATR percentile and EMA-slope strength (only ever widening, never shrinking below base), then suppresses the target once the trade is +0.75R so the winner runs until the EMA cross, trailing stop or SL. Load it from the custom setup path ('Load advanced target config from JSON file? [y/N]: y' -> config/max_target_template.json).",
+  "version": "2.3",
+
+  "validation_rules": {
+    "min_target_to_sl_ratio": 1.0,
+    "max_target_to_sl_ratio": 10.0,
+    "require_min_target": false
+  },
+
+  "target_ranges_per_timeframe": {
+    "1min": {"min": null, "max": null, "percentage": null},
+    "2min": {"min": null, "max": null, "percentage": null},
+    "3min": {"min": null, "max": null, "percentage": null},
+    "5min": {"min": null, "max": null, "percentage": null},
+    "10min": {"min": null, "max": null, "percentage": null},
+    "15min": {"min": null, "max": null, "percentage": null},
+    "30min": {"min": null, "max": null, "percentage": null},
+    "1h": {"min": null, "max": null, "percentage": null},
+    "4h": {"min": null, "max": null, "percentage": null},
+    "1d": {"min": null, "max": null, "percentage": null}
+  },
+
+  "conditional_targets": {
+    "Bullish Pin Bar": {"multiplier": 1.8, "description": "80% higher target for bullish pin bars"},
+    "Bullish Engulfing": {"multiplier": 1.8, "description": "80% higher target for bullish engulfing (highest-conviction reversal)"},
+    "Bullish Big Body": {"multiplier": 1.8, "description": "80% higher target for big body candles (momentum continuation)"},
+    "Bearish Pin Bar": {"multiplier": 1.8, "description": "80% higher target for bearish pin bars"},
+    "Bearish Engulfing": {"multiplier": 1.8, "description": "80% higher target for bearish engulfing (highest-conviction reversal)"},
+    "Bearish Big Body": {"multiplier": 1.8, "description": "80% higher target for big body candles (momentum continuation)"}
+  },
+
+  "multiple_take_profit_levels": {
+    "enabled": true,
+    "note": "Informational only: populates target_level_* columns in the signals CSV. Actual partial exits are driven by the interactive 'Enable partial take-profit exits?' prompt, which uses 33% @1x / 33% @2x / 34% @3x of the final (widened) target.",
+    "levels": [
+      {"level": 1, "percentage": 90, "multiplier": 1.0, "description": "Exit 33% at the (widened) target"},
+      {"level": 2, "percentage": 95, "multiplier": 2.0, "description": "Exit 33% at 2x target"},
+      {"level": 3, "percentage": 100, "multiplier": 3.0, "description": "Exit 34% at 3x target"}
+    ]
+  },
+
+  "trailing_target": {
+    "enabled": false,
+    "note": "Keep disabled for trend riding. A trailing target sits closer to price than the fixed TP and exits the runner on the first pullback, capping it below the 2x/3x partial levels. Protect the runner with the interactive trailing stop instead.",
+    "trail_after_profit_pct": 0.0008,
+    "trail_distance_pct": 0.0003
+  },
+
+  "dynamic_targets": {
+    "enabled": true,
+    "use_atr_multiplier": true,
+    "use_volatility_adjustment": false,
+    "use_slope_adjustment": true,
+    "atr_multiplier_range": {"min": 1.0, "max": 2.2},
+    "description": "Two widening stages, never shrinking below the base target. ATR mode (use_atr_sl_tp / high-winrate): target = atr_tp_mult x ATR x percentile factor, 1.0x at low ATR up to 2.2x at high ATR -- this stage recomputes the target and therefore supersedes conditional_targets in ATR mode. Then slope: 1.0x at min_slope up to 1.6x at 3x min_slope, applied on top (up to ~3.5x base in strong high-volatility trends). In legacy candle mode the ATR stage is ignored, so pattern conviction x slope applies (a Bearish Engulfing in a strong down-trend widens a 2R target to ~5.8R). The final target is clamped by validation_rules.max_target_to_sl_ratio."
+  },
+
+  "trend_ride_exit": {
+    "enabled": true,
+    "min_profit_r": 0.75,
+    "exit_on_cross": true,
+    "skip_partials": true,
+    "description": "Once the trade is +min_profit_r in profit and the fast EMA has not crossed against it, fixed/partial target exits are suppressed so the winner can run. 0.75R activates the ride earlier than 1.0R, so fewer winners get capped by the fixed target -- at the cost of giving back some profit on trades that reverse before the EMA cross. The position then exits on an opposite fast/slow EMA cross, the stop loss, or the trailing stop. Activation is decided at bar close and takes over on the NEXT bar, so a target touched on the activation bar is still honoured (no same-bar look-ahead). Live/paper execution mirrors the same rule."
+  },
+
+  "market_presets": {
+    "bullish_trend": {
+      "description": "Higher targets during strong bullish trends",
+      "target_multiplier": 1.5
+    },
+    "bearish_trend": {
+      "description": "Higher targets during strong bearish trends",
+      "target_multiplier": 1.5
+    },
+    "sideways": {
+      "description": "Lower targets during sideways markets",
+      "target_multiplier": 0.8
+    },
+    "high_volatility": {
+      "description": "Higher targets during high volatility",
+      "target_multiplier": 1.3
+    },
+    "low_volatility": {
+      "description": "Lower targets during low volatility",
+      "target_multiplier": 0.7
+    }
+  },
+
+  "example_usage": {
+    "target_ranges_per_timeframe": {
+      "1min": {"min": 10, "max": 30, "percentage": null},
+      "5min": {"min": 30, "max": 80, "percentage": null},
+      "15min": {"min": 50, "max": 150, "percentage": null},
+      "1h": {"min": 100, "max": 300, "percentage": null},
+      "1d": {"min": 200, "max": 600, "percentage": null}
+    },
+    "percentage_based_example": {
+      "15min": {"min": null, "max": null, "percentage": 0.5}
+    },
+    "notes": [
+      "Profit-max package: conditional_targets and dynamic_targets only ever widen the fixed target (ATR floor 1.0x, slope floor 1.0x), so a winning trade's cap is never lowered.",
+      "trend_ride_exit rides the winner: after +0.75R it suppresses the fixed target (and partials when skip_partials=true) until the fast/slow EMA crosses against the trade, the stop loss, or the trailing stop ends it. Raise min_profit_r to 1.5-2.0 for fewer but more confirmed runners; lower it to 0.5 for maximum trend capture.",
+      "At 'Enable partial take-profit exits?' answer y: 33% exits at 1x target, 33% at 2x, 34% at 3x. Partials only apply before the ride activates; while riding, skip_partials=true keeps the full position running.",
+      "At 'Enable trailing stop loss?' answer y and enter FRACTIONS, not percent: activation 0.0004 and distance 0.0002 (0.04% / 0.02% of price). For a ~23500 index and a 10-pt 1R, 1R = 10/23500 = 0.00043, so 0.0004 activates the trail at ~1R. Widen the trail distance (e.g. 0.0003-0.0005) to give runners more room at the cost of giving back more on reversals.",
+      "trailing_target in this JSON stays disabled on purpose; it would cut the runner short.",
+      "Tune per symbol: activation_fraction = desired_points / entry_price.",
+      "Set 'min'/'max' in target_ranges_per_timeframe to floor or cap the widened target per timeframe (nulls here = uncapped, so trends can extend).",
+      "Use conditional_targets to adjust targets based on candle patterns; in ATR mode the ATR-percentile stage supersedes them.",
+      "Validate any change with a backtest before trading it: wider targets raise average win size but lower target-hit rate -- only the exported trades CSVs can tell you which effect wins for your symbol/timeframe."
+    ]
+  }
+}
