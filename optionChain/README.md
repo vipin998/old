@@ -24,9 +24,9 @@ real Dhan account:
 
 ```mermaid
 flowchart TD
-    START([Start bridge]) --> POLL[Wait BRIDGE_POLL_SECONDS]
-    POLL --> FIND{execution_state JSON found?<br/>exports/live_feed_YYYYMMDD/}
-    FIND -- no --> POLL
+    START([Start bridge]) --> WATCH[Wait for execution_state file change<br/>event-driven file watcher<br/>fallback: poll every BRIDGE_POLL_SECONDS]
+    WATCH --> FIND{execution_state JSON found?<br/>exports/live_feed_YYYYMMDD/}
+    FIND -- no --> WATCH
     FIND -- yes --> LOAD[Load open_positions + closed_positions]
 
     LOAD --> EACH{For each open position}
@@ -59,7 +59,7 @@ flowchart TD
     NOSELL --> SAVE
     WAIT --> SAVE
     EOD --> SAVE
-    SAVE --> POLL
+    SAVE --> WATCH
 ```
 
 ## How to use
@@ -72,7 +72,13 @@ Copy-Item .env.example .env   # then add DHAN_CLIENT_ID / DHAN_ACCESS_TOKEN
 .\.venv\Scripts\python.exe main.py bridge --live           # REAL orders
 ```
 
-Run it in a second terminal while your live framework run is active. Two reminders: **Dhan order APIs require your static IP whitelisted** in the Dhan portal, and the default `product_type=INTRADAY` means the broker auto-squares-off at EOD even if the bridge misses an exit.
+Run it in a second terminal while your live framework run is active. The
+bridge uses an **event-driven file watcher** (`watchfiles`): it reacts the
+instant the framework rewrites `execution_state_*.json` - no polling delay.
+If `watchfiles` is missing it automatically falls back to polling every
+`BRIDGE_POLL_SECONDS`. Two reminders: **Dhan order APIs require your static
+IP whitelisted** in the Dhan portal, and the default `product_type=INTRADAY`
+means the broker auto-squares-off at EOD even if the bridge misses an exit.
 
 ## Safety built in
 

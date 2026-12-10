@@ -385,3 +385,92 @@ def test_missing_source_file_is_graceful(tmp_path):
     report = bridge.tick()
     assert report["entered"] == []
     assert report["warnings"]
+
+
+# ------------------------------------------------------------- file watcher
+
+
+def test_is_relevant_filtering(tmp_path):
+    clock = FixedClock(datetime(2026, 12, 4, 10, 30, tzinfo=IST))
+    cfg, bridge = _bridge(tmp_path, clock)
+    # explicit file mode: only the exact file name matches
+    cfg.execution_state_path = str(tmp_path / "execution_state_2026-12-04.json")
+    assert bridge._is_relevant(
+        str(tmp_path / "execution_state_2026-12-04.json"),
+        "execution_state_2026-12-04.json",
+    )
+    assert not bridge._is_relevant(
+        str(tmp_path / "execution_state_2026-12-05.json"),
+        "execution_state_2026-12-04.json",
+    )
+    assert not bridge._is_relevant(str(tmp_path / "bars_1m.csv"),
+                                   "execution_state_2026-12-04.json")
+
+    # auto-detect mode: any execution_state_*.json anywhere under exports
+    cfg.execution_state_path = ""
+    assert bridge._is_relevant(
+        str(tmp_path / "live_feed_20261204" / "execution_state_2026-12-04.json"),
+        "execution_state_*.json",
+    )
+    assert bridge._is_relevant(str(tmp_path / "execution_state_2026-12-05.json"),
+                               "execution_state_*.json")
+    assert not bridge._is_relevant(str(tmp_path / "preset_comparison_1.csv"),
+                                   "execution_state_*.json")
+
+
+def test_watch_targets(tmp_path):
+    clock = FixedClock(datetime(2026, 12, 4, 10, 30, tzinfo=IST))
+    cfg, bridge = _bridge(tmp_path, clock)
+    cfg.execution_state_path = str(tmp_path / "state.json")
+    dirs, name = bridge._watch_targets()
+    assert dirs == [str(tmp_path)]
+    assert name == "state.json"
+
+    cfg.execution_state_path = ""
+    dirs, name = bridge._watch_targets()
+    assert dirs == [cfg.exports_dir]
+    assert name == "execution_state_*.json"
+
+
+class CountingBridge(LiveOrderBridge):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.ticks = 0
+
+    def tick(self):
+        self.ticks += 1
+        return super().tick()
+
+
+def test_watch_loop_reacts_only_to_relevant_events(tmp_path):
+    from watchfiles import Change
+
+    clock = FixedClock(datetime(2026, 12, 4, 10, 30, tzinfo=IST))
+    cfg, bridge = _bridge(tmp_path, clock, client=FakeDhanClient())
+    counting = CountingBridge(cfg, client=FakeDhanClient(), scrip=FakeScrip(), clock=clock)
+    state_file = Path(cfg.execution_state_path)
+    _write_state(state_file, open_positions=[])
+
+    other = tmp_path / "live_feed_run.log"
+    other.write_text("hello")
+
+    def fake_watch(*paths, **kwargs):
+        assert kwargs.get("recursive") is True
+        yield [(Change.modified, str(state_file))]   # relevant -> tick
+        yield [(Change.modified, str(other))]        # irrelevant -> ignored
+        yield [(Change.added, str(state_file))]      # relevant -> tick
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        counting._watch_loop(watch_fn=fake_watch)
+
+    assert counting.ticks == 3  # initial scan + 2 relevant events
+
+
+def test_run_falls_back_to_polling_without_watchfiles(tmp_path, monkeypatch):
+    clock = FixedClock(datetime(2026, 12, 4, 10, 30, tzinfo=IST))
+    cfg, bridge = _bridge(tmp_path, clock)
+    monkeypatch.setattr(LiveOrderBridge, "_watch_available", staticmethod(lambda: False))
+    monkeypatch.setattr(bridge, "_poll_loop", lambda: (_ for _ in ()).throw(KeyboardInterrupt))
+    with pytest.raises(KeyboardInterrupt):
+        bridge.run()

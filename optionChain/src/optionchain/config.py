@@ -70,6 +70,7 @@ class BridgeConfig:
 
     # Loop / safety
     poll_seconds: float = 10.0
+    watch_debounce_ms: int = 250    # coalesce file-change events (watcher mode)
     once: bool = False
     dry_run: bool = True            # NEVER place real orders unless set false
     max_open_positions: int = 3

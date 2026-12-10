@@ -458,6 +458,62 @@ class LiveOrderBridge:
         if self.cfg.dry_run:
             log.info("DRY RUN: no real orders will be sent to Dhan. "
                      "Set BRIDGE_DRY_RUN=false (or use --live) to go live.")
+        if self._watch_available():
+            self._watch_loop()
+        else:
+            log.warning("watchfiles not installed - using polling loop "
+                        "(pip install watchfiles to enable event-driven mode)")
+            self._poll_loop()
+
+    @staticmethod
+    def _watch_available() -> bool:
+        try:
+            import watchfiles  # noqa: F401
+            return True
+        except ImportError:
+            return False
+
+    def _watch_targets(self):
+        """Return (dirs_to_watch, target_file_name) for the event loop."""
+        if self.cfg.execution_state_path:
+            path = Path(self.cfg.execution_state_path)
+            return [str(path.parent)], path.name
+        return [str(self.cfg.exports_dir)], "execution_state_*.json"
+
+    def _is_relevant(self, changed_path: str, target_name: str) -> bool:
+        """True when a changed path is the execution_state file we care about."""
+        name = Path(changed_path).name
+        if self.cfg.execution_state_path:
+            return name == target_name
+        return name.startswith("execution_state_") and name.endswith(".json")
+
+    def _watch_loop(self, watch_fn=None) -> None:
+        """Event-driven loop: react the moment the framework rewrites the
+        execution_state JSON. Falls back to polling on any failure."""
+        if watch_fn is None:
+            from watchfiles import watch as watch_fn
+        watch_dirs, target_name = self._watch_targets()
+        log.info("Watching for %s in %s (event-driven, debounce=%sms)",
+                 target_name, watch_dirs, self.cfg.watch_debounce_ms)
+        try:
+            self.tick()  # initial scan - don't wait for the next write
+            for changes in watch_fn(
+                *watch_dirs,
+                recursive=True,
+                debounce=max(0, int(self.cfg.watch_debounce_ms)),
+                step=500,
+                yield_on_timeout=False,
+            ):
+                if any(self._is_relevant(path, target_name) for _, path in changes):
+                    self.tick()
+        except KeyboardInterrupt:
+            raise
+        except Exception:
+            log.exception("File watcher failed - falling back to polling")
+            self._poll_loop()
+
+    def _poll_loop(self) -> None:
+        """Plain polling loop (fallback when the file watcher is unavailable)."""
         while True:
             try:
                 self.tick()
