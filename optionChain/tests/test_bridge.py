@@ -64,6 +64,9 @@ class FakeDhanClient:
         self.orders = []
         self.positions = []
         self.fail_entry = 0
+        self.ltp = 48.65          # returned by fetch_ltp
+        self.fail_ltp = False
+        self.traded = {}          # orderId -> traded price
 
     def place_order(self, **kwargs):
         if kwargs.get("transaction_type") == "BUY" and self.fail_entry > 0:
@@ -71,6 +74,7 @@ class FakeDhanClient:
             raise DhanError("simulated entry failure")
         oid = str(len(self.orders) + 1)
         self.orders.append({"orderId": oid, "orderStatus": "TRADED", **kwargs})
+        self.traded[oid] = 111.0 if kwargs.get("transaction_type") == "BUY" else 112.0
         qty = int(kwargs.get("quantity", 0))
         sid = str(kwargs.get("security_id"))
         if kwargs.get("transaction_type") == "BUY":
@@ -86,6 +90,14 @@ class FakeDhanClient:
 
     def get_positions(self):
         return list(self.positions)
+
+    def fetch_ltp(self, security_id, exchange_segment="NSE_FNO"):
+        if self.fail_ltp:
+            raise DhanError("ltp unavailable")
+        return self.ltp
+
+    def get_order_traded_price(self, order_id):
+        return self.traded.get(str(order_id))
 
 
 def _pos(direction="BUY", qty=1, entry_time="2026-12-04 10:12:00",
@@ -474,3 +486,75 @@ def test_run_falls_back_to_polling_without_watchfiles(tmp_path, monkeypatch):
     monkeypatch.setattr(bridge, "_poll_loop", lambda: (_ for _ in ()).throw(KeyboardInterrupt))
     with pytest.raises(KeyboardInterrupt):
         bridge.run()
+
+
+# ---------------------------------------------------------------- premiums
+
+
+def test_dry_run_records_premiums_from_ltp(tmp_path):
+    clock = FixedClock(datetime(2026, 12, 4, 10, 30, tzinfo=IST))
+    client = FakeDhanClient()
+    client.ltp = 48.65
+    cfg, bridge = _bridge(tmp_path, clock, client=client, dry_run=True)
+    _write_state(cfg.execution_state_path, open_positions=[_pos("BUY")])
+
+    bridge.tick()
+    entry = _saved(tmp_path)["positions"][KEY_BUY]
+    assert entry["OptionEntryPr"] == 48.65  # LTP at entry tick
+    assert entry["OptionExitPr"] is None
+
+    client.ltp = 50.05
+    closed = _pos("BUY", exit_price=25750.0, exit_time="2026-12-04 11:00:00",
+                  exit_reason="Target", realized_pnl=88.0)
+    _write_state(cfg.execution_state_path, open_positions=[], closed_positions=[closed])
+    bridge.tick()
+    entry = _saved(tmp_path)["positions"][KEY_BUY]
+    assert entry["OptionEntryPr"] == 48.65
+    assert entry["OptionExitPr"] == 50.05  # LTP at exit tick
+
+
+def test_live_records_premiums_from_order_fills(tmp_path):
+    clock = FixedClock(datetime(2026, 12, 4, 10, 30, tzinfo=IST))
+    client = FakeDhanClient()
+    cfg, bridge = _bridge(tmp_path, clock, client=client)
+    _write_state(cfg.execution_state_path, open_positions=[_pos("BUY")])
+
+    bridge.tick()
+    entry = _saved(tmp_path)["positions"][KEY_BUY]
+    assert entry["OptionEntryPr"] == 111.0  # BUY fill price from the order
+    assert entry["OptionExitPr"] is None
+
+    closed = _pos("BUY", exit_price=25750.0, exit_time="2026-12-04 11:00:00",
+                  exit_reason="Target", realized_pnl=88.0)
+    _write_state(cfg.execution_state_path, open_positions=[], closed_positions=[closed])
+    bridge.tick()
+    entry = _saved(tmp_path)["positions"][KEY_BUY]
+    assert entry["OptionExitPr"] == 112.0  # SELL fill price from the order
+
+
+def test_premium_fetch_failure_leaves_fields_none(tmp_path):
+    clock = FixedClock(datetime(2026, 12, 4, 10, 30, tzinfo=IST))
+    client = FakeDhanClient()
+    client.fail_ltp = True
+    cfg, bridge = _bridge(tmp_path, clock, client=client, dry_run=True)
+    _write_state(cfg.execution_state_path, open_positions=[_pos("BUY")])
+
+    report = bridge.tick()
+    assert report["entered"] == [KEY_BUY]  # trading unaffected by price errors
+    entry = _saved(tmp_path)["positions"][KEY_BUY]
+    assert entry["OptionEntryPr"] is None
+    assert entry["OptionExitPr"] is None
+
+
+def test_record_premiums_disabled(tmp_path):
+    clock = FixedClock(datetime(2026, 12, 4, 10, 30, tzinfo=IST))
+    client = FakeDhanClient()
+    client.ltp = 48.65
+    cfg, bridge = _bridge(tmp_path, clock, client=client, dry_run=True,
+                          record_premiums=False)
+    _write_state(cfg.execution_state_path, open_positions=[_pos("BUY")])
+
+    bridge.tick()
+    entry = _saved(tmp_path)["positions"][KEY_BUY]
+    assert entry["OptionEntryPr"] is None
+    assert entry["OptionExitPr"] is None

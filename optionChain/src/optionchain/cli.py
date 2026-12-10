@@ -77,8 +77,16 @@ def main(argv: Optional[List[str]] = None) -> int:
         cfg.once = True
 
     from .bridge import LiveOrderBridge
+    from .dhan_client import DhanClient
 
-    bridge_obj = LiveOrderBridge(cfg)
+    client = None
+    if cfg.dhan_client_id and cfg.dhan_access_token:
+        try:
+            client = DhanClient(cfg.dhan_client_id, cfg.dhan_access_token)
+        except Exception:
+            client = None
+
+    bridge_obj = LiveOrderBridge(cfg, client=client)
     if cfg.once:
         report = bridge_obj.tick()
         print(report)

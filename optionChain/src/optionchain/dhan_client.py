@@ -48,11 +48,15 @@ class DhanClient:
             "access-token": self.access_token,
         }
 
-    def _request(self, method: str, path: str, payload: Optional[dict] = None) -> Any:
+    def _request(self, method: str, path: str, payload: Optional[dict] = None,
+                 extra_headers: Optional[dict] = None) -> Any:
         url = f"{self.base_url}{path}"
+        headers = self._headers()
+        if extra_headers:
+            headers.update(extra_headers)
         try:
             resp = self.session.request(
-                method, url, headers=self._headers(), json=payload, timeout=self.timeout
+                method, url, headers=headers, json=payload, timeout=self.timeout
             )
         except requests.RequestException as exc:
             raise DhanError(f"Dhan request failed: {exc}") from exc
@@ -112,3 +116,36 @@ class DhanClient:
     def get_order_list(self) -> List[Dict[str, Any]]:
         data = self._request("GET", "/orders")
         return data if isinstance(data, list) else []
+
+    def fetch_ltp(self, security_id: str, exchange_segment: str) -> float:
+        """Last traded price of one instrument (POST /marketfeed/ltp).
+
+        Requires the Dhan Data APIs plan on the account. Returns the
+        ``last_price`` float or raises DhanError."""
+        segment = str(exchange_segment).upper()
+        data = self._request(
+            "POST", "/marketfeed/ltp", {segment: [int(security_id)]},
+            extra_headers={"client-id": self.client_id},
+        )
+        seg = (data or {}).get(segment, {}) if isinstance(data, dict) else {}
+        row = seg.get(str(security_id)) if isinstance(seg, dict) else None
+        ltp = row.get("last_price") if isinstance(row, dict) else None
+        if ltp is None:
+            raise DhanError(f"No LTP in marketfeed response: {data!r}")
+        return float(ltp)
+
+    def get_order_traded_price(self, order_id: str) -> Optional[float]:
+        """Average traded price of a filled order, or None when not traded.
+
+        Reads ``averageTradedPrice`` (falling back to ``tradedPrice``) from
+        GET /orders/{order_id}."""
+        data = self.get_order_status(order_id)
+        for key in ("averageTradedPrice", "tradedPrice"):
+            value = data.get(key)
+            if value in (None, "", 0):
+                continue
+            try:
+                return float(value)
+            except (TypeError, ValueError):
+                continue
+        return None

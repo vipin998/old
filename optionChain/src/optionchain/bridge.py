@@ -268,6 +268,8 @@ class LiveOrderBridge:
             "option_symbol": self.cfg.option_symbol,
             "option_type": option_type,
             "strike": None,
+            "OptionEntryPr": None,
+            "OptionExitPr": None,
             "expiry": None,
             "security_id": "",
             "trading_symbol": "",
@@ -297,6 +299,8 @@ class LiveOrderBridge:
                 key, entry["strike"], distance, entry_price, self.cfg.strike_tolerance,
             )
         self._place_entry_order(entry)
+        if entry.get("status") == "OPEN":
+            self._record_entry_premium(entry)
         return entry.get("status") == "OPEN"
 
     def _resolve_contract(self, entry: dict) -> bool:
@@ -393,6 +397,7 @@ class LiveOrderBridge:
             entry["exit_order_id"] = f"DRY-X-{key}"
             entry["exit_at"] = self.clock().isoformat()
             self._record_framework_exit(entry, closed)
+            self._record_exit_premium(entry)
             return True
 
         # Safety: never create a short. Only sell when the broker shows a
@@ -406,6 +411,7 @@ class LiveOrderBridge:
             entry["exit_reason"] = f"{reason} (no_open_position)"
             entry["exit_at"] = self.clock().isoformat()
             self._record_framework_exit(entry, closed)
+            self._record_exit_premium(entry)
             return True
 
         try:
@@ -428,6 +434,7 @@ class LiveOrderBridge:
             entry["error"] = ""
             self._bump_daily_orders()
             self._record_framework_exit(entry, closed)
+            self._record_exit_premium(entry)
             log.info("[%s] SELL placed: orderId=%s status=%s (reason=%s)",
                      key, entry["exit_order_id"], entry["exit_order_status"], reason)
             return True
@@ -446,6 +453,64 @@ class LiveOrderBridge:
             "exit_reason": closed.get("exit_reason"),
             "realized_pnl": closed.get("realized_pnl"),
         }
+
+    # ------------------------------------------------------------ premiums
+    def _record_entry_premium(self, entry: dict) -> None:
+        """Auto-fill OptionEntryPr: the real order fill price in live mode,
+        the option LTP snapshot in dry-run. Never raises - failures leave
+        the field untouched."""
+        if not self.cfg.record_premiums:
+            return
+        price = self._fill_price(entry.get("entry_order_id"))
+        if price is None:
+            price = self._option_ltp(entry)
+        self._store_premium(entry, "OptionEntryPr", price, "entry")
+
+    def _record_exit_premium(self, entry: dict) -> None:
+        """Auto-fill OptionExitPr: the real order fill price in live mode,
+        the option LTP snapshot in dry-run. Never raises - failures leave
+        the field untouched."""
+        if not self.cfg.record_premiums:
+            return
+        price = self._fill_price(entry.get("exit_order_id"))
+        if price is None:
+            price = self._option_ltp(entry)
+        self._store_premium(entry, "OptionExitPr", price, "exit")
+
+    def _fill_price(self, order_id: Optional[str]) -> Optional[float]:
+        """Live mode: the traded price of a filled order, or None when the
+        order is a dry-run placeholder or has no fill yet."""
+        if self.cfg.dry_run or self.client is None:
+            return None
+        oid = str(order_id or "").strip()
+        if not oid or oid.startswith("DRY-"):
+            return None
+        try:
+            return self.client.get_order_traded_price(oid)
+        except Exception as exc:  # noqa: BLE001 - never break trading for a price
+            log.warning("[%s] order traded-price fetch failed: %s", oid, exc)
+            return None
+
+    def _option_ltp(self, entry: dict) -> Optional[float]:
+        """Current LTP of the option contract (dry-run proxy / live fallback)."""
+        if self.client is None:
+            return None
+        sid = str(entry.get("security_id") or "").strip()
+        if not sid:
+            return None
+        try:
+            return self.client.fetch_ltp(sid, self.cfg.exchange_segment)
+        except Exception as exc:  # noqa: BLE001 - never break trading for a price
+            log.warning("[%s] option LTP fetch failed: %s", entry.get("key"), exc)
+            return None
+
+    @staticmethod
+    def _store_premium(entry: dict, field: str, price: Optional[float],
+                       when: str) -> None:
+        if price is None:
+            return
+        entry[field] = round(float(price), 2)
+        log.info("[%s] %s premium recorded: %.2f", entry.get("key"), when, float(price))
 
     # ------------------------------------------------------------------ run
     def run(self) -> None:

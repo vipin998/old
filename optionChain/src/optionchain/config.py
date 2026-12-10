@@ -73,6 +73,7 @@ class BridgeConfig:
     watch_debounce_ms: int = 250    # coalesce file-change events (watcher mode)
     once: bool = False
     dry_run: bool = True            # NEVER place real orders unless set false
+    record_premiums: bool = True    # auto-fill OptionEntryPr/OptionExitPr
     max_open_positions: int = 3
     max_daily_orders: int = 20
     entry_retry_attempts: int = 3
