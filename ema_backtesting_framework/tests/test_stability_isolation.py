@@ -126,6 +126,29 @@ def test_preset_evaluation_with_insufficient_data():
     assert score.closed_trades == 3
 
 
+def test_health_status_off_on_negative_pnl_before_metrics_minimum():
+    """A losing preset must go OFF even when the sample is below
+    STABILITY_MIN_TRADES_FOR_METRICS (regression: losing presets used to stay
+    OBSERVE/'insufficient_data' forever)."""
+    engine = _StabilityTester()
+    metrics = engine._compute_stability_metrics(_make_trade_df([-17.73, -16.13, -14.57]))
+    assert metrics["_insufficient_data"] is True  # 3 trades < metrics minimum
+
+    status, reason = engine._preset_health_status(metrics)
+    assert status == "OFF"
+    assert reason == "negative_total_pnl"
+
+
+def test_health_status_keeps_insufficient_for_profitable_small_sample():
+    engine = _StabilityTester()
+    metrics = engine._compute_stability_metrics(_make_trade_df([500, -200, 300]))
+    assert metrics["_insufficient_data"] is True
+
+    status, reason = engine._preset_health_status(metrics)
+    assert status == "OBSERVE"
+    assert reason == "insufficient_data"
+
+
 def test_preset_score_avg_pnl():
     score = PresetScore(
         preset="2", label="Avg", raw_score=5.0, status="ACTIVE",

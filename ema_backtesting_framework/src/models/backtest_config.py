@@ -477,6 +477,11 @@ class BacktestConfig:
     preset_label: str = ""
     run_all_presets: bool = False
 
+    # When True, once a stable winner (2+ #1 finishes) emerges only it plus
+    # the top 2 runners-up are computed each scan (performance). Set False
+    # (or env LIVE_SKIP_PRESETS_ENABLED=false) to run/compare every preset.
+    stable_winner_skip_enabled: bool = True
+
     # Parameter optimization settings
     num_workers: int = 4  # Number of parallel workers for optimization
     param_ranges: dict = field(default_factory=dict)  # Parameter ranges for optimization

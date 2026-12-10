@@ -63,11 +63,11 @@ ROLLING_LONG = 15      # same-session structure
 # -------------------------
 # 💰 PROFIT FACTOR THRESHOLDS (MORE STRICT)
 # -------------------------
-PF_ACTIVATE = 0.5      # temporarily lowered for testing
+PF_ACTIVATE = 1.10     # restored production value (was 0.5 for testing)
 PF_STRONG = 1.40        # slightly relaxed for intraday
-PF_WARNING_LOW = 0.4  # temporarily lowered for testing
+PF_WARNING_LOW = 0.85  # restored production value (was 0.4 for testing)
 PF_CAP = 4.0            # cap extreme PF (avoid overfit distortion)
-EXPECTANCY_ACTIVATE = -1_000_000  # temporarily lowered for testing
+EXPECTANCY_ACTIVATE = 0.0  # require non-negative expectancy (was -1e6 for testing)
 
 # -------------------------
 # ⚠️ RISK LIMITS (TIGHTER)
@@ -391,17 +391,25 @@ class StabilityEngineMixin:
         }
 
     def _preset_health_status(self, m, total_pnl=None):
-        if m.get("_insufficient_data", False):
-            return STABILITY_INSUFFICIENT_DATA_STATUS, "insufficient_data"
-
         trades = int(m.get("closed_trades", 0))
-        if trades == 0:
-            return STABILITY_INSUFFICIENT_DATA_STATUS, "zero_trades"
-        pf20 = float(m.get("pf_20", 0.0))
         # Prefer total_closed_pnl from stability metrics (actual realized PnL)
         # over the passed-in total_pnl which may be unrealized-only.
         if total_pnl is None or (m.get("total_closed_pnl", 0) != 0 and trades > 0):
             total_pnl = float(m.get("total_closed_pnl", 0))
+
+        # Negative realized PnL must turn a preset OFF even when the sample is
+        # still below STABILITY_MIN_TRADES_FOR_METRICS. Previously the
+        # "insufficient_data" early-return shadowed this check, so losing
+        # presets stayed OBSERVE forever.
+        if total_pnl <= 0 and trades >= STABILITY_MIN_TRADES_OBSERVE:
+            return "OFF", "negative_total_pnl"
+
+        if m.get("_insufficient_data", False):
+            return STABILITY_INSUFFICIENT_DATA_STATUS, "insufficient_data"
+
+        if trades == 0:
+            return STABILITY_INSUFFICIENT_DATA_STATUS, "zero_trades"
+        pf20 = float(m.get("pf_20", 0.0))
         exp20 = float(m.get("expectancy_20", 0.0))
         exp50 = float(m.get("expectancy_50", 0.0))
         current_dd = float(m.get("current_dd", 0.0))
@@ -418,9 +426,6 @@ class StabilityEngineMixin:
                     and pf20 > PF_WARNING_LOW and trades >= STABILITY_MIN_TRADES_OBSERVE
                     and exp20 > EXPECTANCY_ACTIVATE):
                 return "ACTIVE", "robust_total_pnl"
-
-        if total_pnl <= 0 and trades >= STABILITY_MIN_TRADES_OBSERVE:
-            return "OFF", "negative_total_pnl"
 
         if trades < STABILITY_MIN_TRADES_OBSERVE:
             return "OBSERVE", "not_enough_trades"

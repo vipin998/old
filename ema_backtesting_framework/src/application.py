@@ -277,31 +277,20 @@ class Application(StabilityEngineMixin):
 
         state_dir = state_dir_override or base_dir
 
-        # Live winner lock: freeze the winning preset + timeframe once it
-        # has proven stable, so the execution_state file (and manual trading
-        # based on it) stops flip-flopping during the session.
-        lock = None
-        if live_mode:
-            lock = self._load_live_winner_lock(state_dir)
-            manual_preset = (os.getenv("LIVE_LOCK_PRESET", "") or "").strip()
-            manual_tf = (os.getenv("LIVE_LOCK_TF", "") or "").strip()
-            if not lock and manual_preset:
-                lock = {
-                    "preset": manual_preset,
-                    "label": "",
-                    "best_tf": manual_tf,
-                    "locked_at": "",
-                    "mode": "manual",
-                }
-
         # Optimization: if a stable winner exists with 2+ #1 finishes,
         # only run that preset + top 2 runners-up to save computation.
         # Reads/writes the PERSISTENT state dir so the history survives
         # across scans (in replay the per-scan base dir is recreated every
         # sweep and would never accumulate a winner history).
+        # Disable via config stable_winner_skip_enabled=False or env
+        # LIVE_SKIP_PRESETS_ENABLED=false (then every preset runs each scan).
+        skip_enabled = bool(getattr(base_config, "stable_winner_skip_enabled", True))
+        env_skip = os.getenv("LIVE_SKIP_PRESETS_ENABLED", None)
+        if env_skip is not None and str(env_skip).strip() != "":
+            skip_enabled = str(env_skip).strip().lower() in ("1", "true", "yes", "on")
         skip_presets = set()
         stable_winner = self._get_stable_winner(state_dir)
-        if stable_winner and stable_winner.get("times_first", 0) >= 2:
+        if skip_enabled and stable_winner and stable_winner.get("times_first", 0) >= 2:
             stable_key = str(stable_winner.get("preset", ""))
             if stable_key not in RR_PRESETS or stable_key == "6":
                 print(f"  [OPT] Ignoring saved stable winner preset {stable_key}: "
@@ -310,8 +299,6 @@ class Application(StabilityEngineMixin):
                 # Get top 2 from last comparison
                 runners_up = self._get_runners_up(state_dir, exclude=stable_key, count=2)
                 allowed = {stable_key} | runners_up
-                if lock and lock.get("preset"):
-                    allowed.add(str(lock.get("preset", "")))
                 skip_presets = {k for k in RR_PRESETS if k not in allowed and k != "6"}
                 if skip_presets:
                     print(f"  [OPT] Stable winner preset {stable_key} ({stable_winner.get('times_first',0)}x) "
@@ -372,11 +359,6 @@ class Application(StabilityEngineMixin):
             self._print_and_save(optimizer, export_dir, summary_df, top10, trades_by_tf, cfg)
 
             best = optimizer.best(summary_df, cfg)
-            if (live_mode and lock and str(key) == str(lock.get("preset", ""))
-                    and str(lock.get("best_tf", "") or "").strip()):
-                locked_best = self._summary_row_for_tf(summary_df, str(lock.get("best_tf", "")))
-                if locked_best:
-                    best = locked_best
             if best:
                 best_tf = best.get("timeframe")
                 closed_df = self._closed_trades_df(trades_by_tf, timeframe=best_tf)
@@ -423,34 +405,9 @@ class Application(StabilityEngineMixin):
         )
 
         snapshot_winner_key = str(snapshot_ranked[0]["preset"]) if snapshot_ranked else None
-        if live_mode and lock and snapshot_winner_key:
-            # Keep the #1 tally accruing to the locked preset so the
-            # stable-winner machinery (skip optimization, _get_stable_winner)
-            # stays aligned with the enforced winner.
-            snapshot_winner_key = str(lock.get("preset", ""))
         win_counts = self._update_preset_winner_history(
             state_dir, snapshot_winner_key, live_mode
         )
-
-        # Freeze the winner once it has been #1 in enough scans.
-        lock_scans = self._live_winner_lock_scans(base_config)
-        if (live_mode and not lock and snapshot_winner_key and lock_scans > 0
-                and int(win_counts.get(snapshot_winner_key, 0)) >= lock_scans):
-            sw_row = next((r for r in results if str(r["preset"]) == snapshot_winner_key), None)
-            if sw_row and str(sw_row.get("best_tf", "") or "").strip():
-                lock = {
-                    "preset": str(sw_row["preset"]),
-                    "label": str(sw_row.get("label", "")),
-                    "best_tf": str(sw_row.get("best_tf", "")),
-                    "times_first": int(win_counts.get(snapshot_winner_key, 0)),
-                    "locked_at": self._now().strftime("%Y-%m-%d %H:%M:%S"),
-                    "mode": "stability",
-                }
-                self._save_live_winner_lock(state_dir, lock)
-                print(f"  [LOCK] Live winner frozen for the rest of the session: "
-                      f"preset [{lock['preset']}] {lock['label']} @ {lock['best_tf']} "
-                      f"({lock['times_first']}x #1). "
-                      f"Saved: {self._live_winner_lock_path(state_dir)}")
 
         for r in snapshot_ranked:
             r["times_first"] = int(win_counts.get(str(r["preset"]), 0))
@@ -462,70 +419,6 @@ class Application(StabilityEngineMixin):
         )
 
         ranked = compare_df.to_dict("records")
-
-        # 4) Optional manual lock: LIVE_LOCK_PRESET=<key> pins that preset to row 0.
-        lock_key = (os.getenv("LIVE_LOCK_PRESET", "") or "").strip()
-        locked = False
-        lock_released = False
-        if lock_key:
-            for i, r in enumerate(ranked):
-                if str(r.get("preset", "")) == lock_key:
-                    ranked.insert(0, ranked.pop(i))
-                    ranked[0]["locked"] = True
-                    locked = True
-                    if live_mode:
-                        # Build/refresh the manual lock so it is persisted
-                        # (and wins over any older stability lock).
-                        lock = {
-                            "preset": lock_key,
-                            "label": str(r.get("label", "") or ""),
-                            "best_tf": (os.getenv("LIVE_LOCK_TF", "") or "").strip(),
-                            "locked_at": "",
-                            "mode": "manual",
-                        }
-                    break
-
-        # 5) Enforce the persisted live winner lock: pin the locked preset
-        # (and its frozen timeframe) to row 0 so the execution_state file
-        # stays stable. Release the lock if the preset went OFF.
-        if live_mode and lock and not locked:
-            lock_key = str(lock.get("preset", "") or "")
-            for i, r in enumerate(ranked):
-                if str(r.get("preset", "")) == lock_key:
-                    if str(r.get("status", "")) == "OFF":
-                        print(f"  [LOCK] Locked preset [{lock_key}] is now OFF "
-                              f"({r.get('status_reason', '')}) - releasing lock so a "
-                              f"new winner can establish.")
-                        self._release_live_winner_lock(
-                            state_dir, lock_key,
-                            reason=str(r.get("status_reason", "")),
-                        )
-                        lock_released = True
-                        break
-                    r["locked"] = True
-                    r["locked_at"] = str(lock.get("locked_at", "") or "")
-                    if not lock.get("label"):
-                        lock["label"] = str(r.get("label", "") or "")
-                    if lock.get("mode") == "manual" and str(lock.get("best_tf", "") or ""):
-                        exp_dir = str(r.get("export_dir", "") or "")
-                        if exp_dir and os.path.isfile(
-                            os.path.join(exp_dir, f"signals_{lock.get('best_tf')}.csv")
-                        ):
-                            r["best_tf"] = str(lock.get("best_tf", ""))
-                    ranked.insert(0, ranked.pop(i))
-                    locked = True
-                    break
-
-        # Persist the lock (manual or stability) for subsequent scans.
-        if live_mode and lock and not lock_released:
-            self._save_live_winner_lock(state_dir, lock)
-
-        # Rebuild the comparison frame from the (possibly lock-reordered)
-        # ranked list so the persisted comparison CSV carries the locked
-        # winner in row 0. The live-feed iteration reads row 0 of that CSV
-        # to pick the execution-state winner.
-        if live_mode and (locked or lock):
-            compare_df = pd.DataFrame(ranked)
 
         timestamp = self._now().strftime("%Y%m%d_%H%M%S")
         compare_path = os.path.join(base_dir, f"preset_comparison_{timestamp}.csv")
@@ -545,16 +438,12 @@ class Application(StabilityEngineMixin):
             "PRESET COMPARISON - STABILITY ENGINE "
             "(sorted by status, positive_closed_pnl, smoothed_score, confidence, pf_20, expectancy_20, total_closed_pnl)"
         )
-        if locked:
-            sort_desc += f" | LOCKED preset={lock_key}"
         print(sort_desc)
         print("=" * 80)
         print(compare_df.to_string(index=False))
         print()
         winner = ranked[0]
-        tag = " [LOCKED]" if winner.get("locked") else (
-            f" [stable: #1 in {winner['times_first']} scans]" if live_mode else ""
-        )
+        tag = f" [stable: #1 in {winner['times_first']} scans]" if live_mode else ""
         print(f"WINNER{tag}: Preset [{winner['preset']}] {winner['label']} | "
               f"STATUS={winner.get('status', 'NA')} | "
               f"SCORE={float(winner.get('smoothed_score', 0)):.2f} | "
@@ -567,7 +456,7 @@ class Application(StabilityEngineMixin):
               f"DD={float(winner.get('current_dd', 0)):.2f} | "
               f"LossStreak={int(winner.get('loss_streak', 0))} | "
               f"Reason={winner.get('status_reason', '')}")
-        if live_mode and snapshot_winner_key and str(winner['preset']) != snapshot_winner_key and not locked:
+        if live_mode and snapshot_winner_key and str(winner['preset']) != snapshot_winner_key:
             sw = next((r for r in snapshot_ranked if str(r["preset"]) == snapshot_winner_key), None)
             if sw:
                 print(f"  (this-scan snapshot winner was Preset [{sw['preset']}] {sw['label']} - "
@@ -673,6 +562,34 @@ class Application(StabilityEngineMixin):
                 continue
         return best_winner
 
+    @staticmethod
+    def _exec_state_clear_stale_open(path):
+        """Clear phantom open_positions from an execution-state file while
+        preserving the closed-position history (and all other fields).
+
+        Returns True when the file was rewritten (stale opens removed), False
+        when there was nothing to clear or the file is missing/unreadable.
+        """
+        if not path or not os.path.isfile(path):
+            return False
+        import json
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except Exception:
+            return False
+        if not isinstance(data, dict):
+            return False
+        if not data.get("open_positions"):
+            return False
+        data["open_positions"] = []
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=2, default=str)
+        except Exception:
+            return False
+        return True
+
     def _write_backtest_execution_state(self, base_dir, day_date, config=None,
                                         winner=None, state_dir=None):
         """Write execution_state_{date}.json for the best run under base_dir.
@@ -693,13 +610,10 @@ class Application(StabilityEngineMixin):
         if winner is None:
             winner = self._best_across_comparisons(base_dir)
         if winner is None:
-            if os.path.isfile(state_path):
-                try:
-                    existing = json.load(open(state_path))
-                    if existing.get("closed_positions") or existing.get("open_positions"):
-                        return
-                except Exception:
-                    pass
+            # No tradable winner this scan: never leave phantom open positions
+            # in the execution state. Closed history is preserved.
+            if self._exec_state_clear_stale_open(state_path):
+                print(f"  [EXEC STATE] No winner -- cleared stale open positions")
             return
 
         export_dir = str(winner.get("export_dir", ""))
@@ -720,8 +634,6 @@ class Application(StabilityEngineMixin):
                 "preset": str(winner.get("preset", "")),
                 "label": str(winner.get("label", "")),
                 "best_tf": best_tf,
-                "locked": str(winner.get("locked", "")).strip().lower() in ("true", "1", "yes"),
-                "locked_at": str(winner.get("locked_at", "") or ""),
             },
         }
 
@@ -819,12 +731,20 @@ class Application(StabilityEngineMixin):
         has_data = bool(state["closed_positions"]) or bool(state["open_positions"])
         if not has_data and os.path.isfile(state_path):
             try:
-                existing = json.load(open(state_path))
-                if existing.get("closed_positions") or existing.get("open_positions"):
+                existing = json.load(open(state_path, encoding="utf-8"))
+            except Exception:
+                existing = None
+            if isinstance(existing, dict):
+                if existing.get("open_positions"):
+                    # Phantom opens from a stale scan: clear them but keep the
+                    # closed-position history instead of wiping the file.
+                    self._exec_state_clear_stale_open(state_path)
+                    print(f"  [EXEC STATE] No trades for winner -- cleared stale "
+                          f"open positions (closed history preserved)")
+                    return
+                if existing.get("closed_positions"):
                     print(f"  [EXEC STATE] Skipping overwrite -- existing file has data")
                     return
-            except Exception:
-                pass
 
         with open(state_path, "w") as f:
             json.dump(state, f, indent=2, default=str)
@@ -842,7 +762,7 @@ class Application(StabilityEngineMixin):
         except ValueError:
             return self._today()
 
-    def _single_execution_winner(self, export_dir, best, config, lock=None):
+    def _single_execution_winner(self, export_dir, best, config):
         """Normalize a TimeframeOptimizer.best() row into execution-state shape."""
         best = best or {}
         return {
@@ -853,8 +773,6 @@ class Application(StabilityEngineMixin):
             "total_pnl": self._safe_float(best.get("total_pnl", 0), 0.0),
             "preset": str(getattr(config, "preset_key", "") or ""),
             "label": str(getattr(config, "preset_label", "") or ""),
-            "locked": bool(lock is not None),
-            "locked_at": str((lock or {}).get("locked_at", "") or ""),
         }
 
     def _summarize_open_positions_by_preset(self, open_df, win_counts, base_dir, live_mode=False):
@@ -979,76 +897,6 @@ class Application(StabilityEngineMixin):
             write_csv_with_metadata(hist_path, out)
         return counts
 
-    # ------------------------------------------------------------------
-    # Live winner lock: freeze the winning preset + timeframe for the
-    # rest of the session once it has proven stable, so the execution
-    # state file (and manual trading based on it) stops flip-flopping.
-    # ------------------------------------------------------------------
-    def _live_winner_lock_path(self, state_dir):
-        return os.path.join(state_dir, f"live_winner_lock_{self._date_str()}.json")
-
-    def _load_live_winner_lock(self, state_dir):
-        """Return the active lock dict, or None when absent/released."""
-        if not state_dir:
-            return None
-        path = self._live_winner_lock_path(state_dir)
-        if not os.path.isfile(path):
-            return None
-        try:
-            with open(path, "r", encoding="utf-8") as f:
-                lock = json.load(f)
-            if lock and not lock.get("released") and str(lock.get("preset", "") or "").strip():
-                return lock
-        except Exception:
-            pass
-        return None
-
-    def _save_live_winner_lock(self, state_dir, lock):
-        if not state_dir or not lock:
-            return
-        try:
-            with open(self._live_winner_lock_path(state_dir), "w", encoding="utf-8") as f:
-                json.dump(lock, f, indent=2, default=str)
-        except Exception:
-            pass
-
-    def _release_live_winner_lock(self, state_dir, preset_key, reason=""):
-        """Tombstone the lock so this preset is not immediately re-locked."""
-        try:
-            self._save_live_winner_lock(state_dir, {
-                "released": True,
-                "preset": str(preset_key or ""),
-                "reason": str(reason or ""),
-                "released_at": self._now().strftime("%Y-%m-%d %H:%M:%S"),
-            })
-        except Exception:
-            pass
-
-    def _live_winner_lock_scans(self, config):
-        """Number of #1 finishes a preset needs before the live winner
-        (preset + timeframe) is frozen for the rest of the session.
-        0 disables locking. Env LIVE_WINNER_LOCK_SCANS overrides config
-        attr live_winner_lock_scans (default 3)."""
-        raw = os.getenv("LIVE_WINNER_LOCK_SCANS", None)
-        if raw is None or not str(raw).strip():
-            raw = getattr(config, "live_winner_lock_scans", 3)
-        try:
-            return max(0, int(raw))
-        except (TypeError, ValueError):
-            return 3
-
-    def _summary_row_for_tf(self, summary_df, tf_name):
-        """Return the summary row for a specific timeframe, or None."""
-        if summary_df is None or summary_df.empty or not tf_name:
-            return None
-        try:
-            mask = summary_df["timeframe"].astype(str) == str(tf_name)
-            if mask.any():
-                return summary_df[mask].iloc[0].to_dict()
-        except Exception:
-            pass
-        return None
-
     def _run_single(self, optimizer, config, export_dir: str | None = None,
                     state_dir: str | None = None, state_date=None):
         if export_dir is None:
@@ -1069,20 +917,11 @@ class Application(StabilityEngineMixin):
             top10 = self._rebuild_top10(trades_by_tf)
         self._print_and_save(optimizer, export_dir, summary_df, top10, trades_by_tf, config)
         best = optimizer.best(summary_df, config)
-        lock = self._load_live_winner_lock(state_dir) if state_dir else None
-        applied_lock = None
-        if (lock and not lock.get("released")
-                and str(lock.get("preset", "") or "") == str(getattr(config, "preset_key", "") or "")
-                and str(lock.get("best_tf", "") or "").strip()):
-            locked_best = self._summary_row_for_tf(summary_df, str(lock.get("best_tf", "")))
-            if locked_best:
-                best = locked_best
-                applied_lock = lock
         self._write_backtest_execution_state(
             export_dir,
             state_date or self._execution_state_date(config),
             config,
-            winner=self._single_execution_winner(export_dir, best, config, lock=applied_lock),
+            winner=self._single_execution_winner(export_dir, best, config),
             state_dir=state_dir,
         )
         return summary_df, top10, trades_by_tf
@@ -1880,20 +1719,11 @@ class Application(StabilityEngineMixin):
             print(f"GRADUAL RUN: {stage_name} | TFs: {','.join([x.value for x in tfs])}")
             print("=" * 80)
             self._print_and_save(optimizer, export_dir, summary_df, top10, trades_by_tf, cfg)
-            lock = self._load_live_winner_lock(state_dir) if state_dir else None
-            applied_lock = None
-            if (lock and not lock.get("released")
-                    and str(lock.get("preset", "") or "") == str(getattr(cfg, "preset_key", "") or "")
-                    and str(lock.get("best_tf", "") or "").strip()):
-                locked_best = self._summary_row_for_tf(summary_df, str(lock.get("best_tf", "")))
-                if locked_best:
-                    best = locked_best
-                    applied_lock = lock
             self._write_backtest_execution_state(
                 export_dir,
                 state_date or self._execution_state_date(cfg),
                 cfg,
-                winner=self._single_execution_winner(export_dir, best, cfg, lock=applied_lock),
+                winner=self._single_execution_winner(export_dir, best, cfg),
                 state_dir=state_dir,
             )
             last_stage = {

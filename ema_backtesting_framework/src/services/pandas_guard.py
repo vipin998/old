@@ -288,22 +288,36 @@ def identify_forming_bars(df, interval_minutes, config=None):
         if seconds_to_close <= eod_early:
             return df
 
-    bar_starts = pd.to_datetime(df["datetime"])
-    if hasattr(bar_starts.dtype, 'tz') and bar_starts.dtype.tz is not None:
-        bar_ends = bar_starts + pd.Timedelta(minutes=int(interval_minutes))
+    interval = int(interval_minutes)
+    labels = pd.to_datetime(df["datetime"])
+    tz_aware = hasattr(labels.dtype, 'tz') and labels.dtype.tz is not None
+
+    if interval > 1:
+        # Higher timeframes from the live feed are resampled with
+        # closed="right", label="right": the label is the bucket's END time
+        # (e.g. the 10-min bar labelled 09:40 covers 09:31-09:40). Treat the
+        # label as the end; the bucket stays "forming" until its final
+        # 1-minute component has closed (label + 1 minute).
+        bar_starts = labels - pd.Timedelta(minutes=interval)
+        bar_ends = labels + pd.Timedelta(minutes=1)
     else:
-        bar_ends = bar_starts + pd.Timedelta(minutes=int(interval_minutes))
-        now_naive = pd.Timestamp.now()
-        bar_starts = bar_starts.tz_localize(None)
-        bar_ends = bar_starts + pd.Timedelta(minutes=int(interval_minutes))
-        now = now_naive
+        # Raw 1-minute bars are labelled by their start time.
+        bar_starts = labels
+        bar_ends = labels + pd.Timedelta(minutes=1)
+
+    if not tz_aware:
+        # Bars are naive (labelled in IST wall time). Localize to IST so they
+        # compare correctly against the IST-aware `now`, never the machine's
+        # local clock, which may be in another timezone.
+        bar_starts = bar_starts.dt.tz_localize(IST)
+        bar_ends = bar_ends.dt.tz_localize(IST)
 
     forming = (bar_starts <= now) & (now < bar_ends)
 
     today = now_ist.date()
     bar_dates = pd.to_datetime(df["datetime"])
-    if hasattr(bar_dates.dtype, 'tz') and bar_dates.dtype.tz is not None:
-        is_today = bar_dates.dt.tz_convert(None).dt.date == today
+    if tz_aware:
+        is_today = bar_dates.dt.tz_convert(IST).dt.date == today
     else:
         is_today = bar_dates.dt.date == today
     df["is_forming"] = forming & is_today

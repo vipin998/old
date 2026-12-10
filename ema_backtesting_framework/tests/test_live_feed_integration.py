@@ -130,6 +130,81 @@ def test_live_all_presets_iteration(tmp_path):
                                        + datetime.now().strftime("%Y%m%d") + ".csv"))
 
 
+def _seed_winner_history(state_dir, winner="1", times_first=2):
+    """Seed state files so the stable-winner skip triggers without running
+    the 2 warm-up scans that would normally accumulate the #1 tally."""
+    today = datetime.now().strftime("%Y%m%d")
+    presets = [str(k) for k in range(1, 32) if k != 6]
+    hist = os.path.join(str(state_dir), f"preset_winner_history_{today}.csv")
+    pd.DataFrame([
+        {"preset": p, "times_first": times_first if p == winner else 0}
+        for p in presets
+    ]).to_csv(hist, index=False)
+    comp = os.path.join(str(state_dir), "preset_comparison_seed.csv")
+    pd.DataFrame([
+        {"preset": p, "label": f"P{p}",
+         "times_first": times_first if p == winner else 0}
+        for p in presets
+    ]).to_csv(comp, index=False)
+
+
+def test_stable_winner_skip_can_be_disabled(tmp_path, monkeypatch):
+    """With a 2x #1 stable winner the skip optimization runs only 3 presets;
+    LIVE_SKIP_PRESETS_ENABLED=false (or config stable_winner_skip_enabled
+    =False) restores the full preset sweep."""
+    import glob
+
+    bars = _synthetic_bars()
+    config = BacktestConfig(
+        symbol="NIFTY",
+        start_date=str(bars["datetime"].min().date()),
+        end_date=str(bars["datetime"].max().date()),
+        data_source="dhan_live_feed",
+        live_feed_enabled=True,
+        live_mode=True,
+        today_only=True,
+        selected_timeframes=[TimeFrame.M15],
+        run_plan="gradual",
+        min_trades_for_ranking=1,
+        live_feed_persist_ticks=False,
+        live_feed_persist_bars=False,
+    )
+    app = Application()
+    app.container._live_feed_repository = FakeLiveRepository(bars)
+    _seed_winner_history(tmp_path)
+
+    def run_scan(scan_dir_name):
+        out_dir = tmp_path / scan_dir_name
+        app._run_all_presets(
+            config,
+            live_mode=True,
+            per_scan_side_effects=False,
+            base_dir_override=str(out_dir),
+            state_dir_override=str(tmp_path),
+        )
+        files = sorted(glob.glob(os.path.join(str(out_dir), "preset_comparison_*.csv")))
+        assert files, "no comparison CSV written"
+        return pd.read_csv(files[-1], comment="#")
+
+    # Default: stable winner (preset 1) + top 2 runners-up only.
+    df = run_scan("scan_default")
+    assert len(df) == 3
+
+    # Env override: every preset runs again.
+    monkeypatch.setenv("LIVE_SKIP_PRESETS_ENABLED", "false")
+    df = run_scan("scan_env_off")
+    assert len(df) > 3
+    assert set(df["preset"].astype(str)) >= {"1", "14", "31"}
+
+    # Config attribute override works too (no env var).
+    from dataclasses import replace as _replace
+    monkeypatch.delenv("LIVE_SKIP_PRESETS_ENABLED", raising=False)
+    config = _replace(config, stable_winner_skip_enabled=False)
+    df = run_scan("scan_attr_off")
+    assert len(df) > 3
+    assert set(df["preset"].astype(str)) >= {"1", "14", "31"}
+
+
 def test_live_all_presets_iteration_writes_execution_state(tmp_path, monkeypatch):
     from src.services.ist_timezone import ist_today
 
@@ -160,114 +235,6 @@ def test_live_all_presets_iteration_writes_execution_state(tmp_path, monkeypatch
     assert os.path.isfile(
         os.path.join(str(tmp_path), f"execution_state_{ist_today().isoformat()}.json")
     )
-
-
-def _lock_test_config(bars):
-    return BacktestConfig(
-        symbol="NIFTY",
-        start_date=str(bars["datetime"].min().date()),
-        end_date=str(bars["datetime"].max().date()),
-        data_source="dhan_live_feed",
-        live_feed_enabled=True,
-        live_mode=True,
-        today_only=True,
-        selected_timeframes=[TimeFrame.M15],
-        run_plan="gradual",
-        run_all_presets=True,
-        min_trades_for_ranking=1,
-        live_feed_persist_ticks=False,
-        live_feed_persist_bars=False,
-    )
-
-
-def test_live_winner_lock_freezes_winner(tmp_path, monkeypatch):
-    """After LIVE_WINNER_LOCK_SCANS #1 finishes, the winner (preset + tf) is
-    frozen: the comparison CSV row 0 and execution_state stay on the locked
-    preset for the rest of the session."""
-    import glob
-    import json
-
-    from src.services.ist_timezone import ist_today
-
-    monkeypatch.setenv("LIVE_WINNER_LOCK_SCANS", "2")
-    bars = _synthetic_bars()
-    config = _lock_test_config(bars)
-    app = Application()
-    app.container._live_feed_repository = FakeLiveRepository(bars)
-
-    lock_path = os.path.join(
-        str(tmp_path), f"live_winner_lock_{datetime.now().strftime('%Y%m%d')}.json"
-    )
-
-    def latest_comparison():
-        files = sorted(glob.glob(os.path.join(str(tmp_path), "run_*", "preset_comparison_*.csv")))
-        assert files, "no comparison CSV written"
-        return pd.read_csv(files[-1], comment="#")
-
-    # Scan 1: no lock yet.
-    app._run_live_feed_iteration(config, FakeLiveRepository(bars), str(tmp_path), 1)
-    assert not os.path.isfile(lock_path)
-    df = latest_comparison()
-    first_winner = str(df.iloc[0]["preset"])
-
-    # Scan 2: second #1 finish -> lock created and enforced in this scan.
-    app._run_live_feed_iteration(config, FakeLiveRepository(bars), str(tmp_path), 2)
-    assert os.path.isfile(lock_path)
-    with open(lock_path) as fh:
-        lock = json.load(fh)
-    assert not lock.get("released")
-    assert lock["preset"] == first_winner
-    assert lock["best_tf"]
-    df = latest_comparison()
-    assert str(df.iloc[0]["preset"]) == lock["preset"]
-    assert df.iloc[0]["best_tf"] == lock["best_tf"]
-    assert str(df.iloc[0]["locked"]) == "True"
-
-    state_path = os.path.join(
-        str(tmp_path), f"execution_state_{ist_today().isoformat()}.json"
-    )
-    with open(state_path) as fh:
-        state = json.load(fh)
-    assert state["signal_info"]["preset"] == lock["preset"]
-    assert state["signal_info"]["best_tf"] == lock["best_tf"]
-    assert state["signal_info"]["locked"] is True
-
-    # Scan 3: winner stays frozen.
-    app._run_live_feed_iteration(config, FakeLiveRepository(bars), str(tmp_path), 3)
-    df = latest_comparison()
-    assert str(df.iloc[0]["preset"]) == lock["preset"]
-    assert df.iloc[0]["best_tf"] == lock["best_tf"]
-    assert str(df.iloc[0]["locked"]) == "True"
-
-
-def test_live_winner_manual_lock_presets_tf(tmp_path, monkeypatch):
-    """LIVE_LOCK_PRESET + LIVE_LOCK_TF pin a preset/timeframe from scan 1."""
-    import glob
-    import json
-
-    monkeypatch.setenv("LIVE_LOCK_PRESET", "4")
-    monkeypatch.setenv("LIVE_LOCK_TF", "15min")
-    bars = _synthetic_bars()
-    config = _lock_test_config(bars)
-    app = Application()
-    app.container._live_feed_repository = FakeLiveRepository(bars)
-
-    app._run_live_feed_iteration(config, FakeLiveRepository(bars), str(tmp_path), 1)
-
-    files = sorted(glob.glob(os.path.join(str(tmp_path), "run_*", "preset_comparison_*.csv")))
-    df = pd.read_csv(files[-1], comment="#")
-    assert str(df.iloc[0]["preset"]) == "4"
-    assert df.iloc[0]["best_tf"] == "15min"
-    assert str(df.iloc[0]["locked"]) == "True"
-
-    lock_path = os.path.join(
-        str(tmp_path), f"live_winner_lock_{datetime.now().strftime('%Y%m%d')}.json"
-    )
-    with open(lock_path) as fh:
-        lock = json.load(fh)
-    assert lock["mode"] == "manual"
-    assert lock["preset"] == "4"
-    assert lock["best_tf"] == "15min"
 
 
 def test_trigger_bar_alignment():

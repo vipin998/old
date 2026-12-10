@@ -51,8 +51,11 @@ class AsOfHistoricalRepository:
         as_of = self._as_of(cfg)
         if as_of is not None and not resampled.empty:
             # With label="right" the last bucket can be labelled in the future
-            # while still incomplete. Never expose it.
-            resampled = resampled[resampled["datetime"] <= as_of]
+            # while still incomplete. Never expose it: a right-labelled bucket
+            # only completes one minute after its label (final 1m component).
+            resampled = resampled[
+                resampled["datetime"] + pd.Timedelta(minutes=1) <= as_of
+            ]
         return resampled.reset_index(drop=True)
 
     def fetch_daily(self, from_date: str, to_date: str, config=None) -> pd.DataFrame:
@@ -83,7 +86,14 @@ class AsOfHistoricalRepository:
             return self.fetch_intraday(start_date, end_date, 60, config=config)
         if tf == "4h":
             base = self.fetch_intraday(start_date, end_date, 60, config=config)
-            return self._resample(base, "4h")
+            resampled = self._resample(base, "4h")
+            as_of = self._as_of(config)
+            if as_of is not None and not resampled.empty:
+                # Right-labelled 4h bucket completes one minute after its label.
+                resampled = resampled[
+                    resampled["datetime"] + pd.Timedelta(minutes=1) <= as_of
+                ]
+            return resampled.reset_index(drop=True)
         if tf.endswith("min"):
             mins = int(tf.replace("min", ""))
             return self.fetch_intraday(start_date, end_date, mins, config=config)
