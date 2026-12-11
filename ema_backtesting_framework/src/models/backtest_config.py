@@ -138,7 +138,10 @@ class BacktestConfig:
     # warm-up is still used for indicator convergence.
     live_feed_enabled: bool = False
     live_feed_mode: str = "incremental"          # snapshot | incremental
-    live_feed_warmup_days: int = 5
+    # Calendar days of history fetched for indicator warm-up. 10 covers the
+    # strategy's 30-bar minimum on 1h; ~30 enables 4h and ~45 enables 1d
+    # (larger windows re-backtest more bars on every scan).
+    live_feed_warmup_days: int = 10
     live_feed_feed_mode: str = "quote"           # ticker | quote | full
     live_feed_trigger_tf: str = "1min"
     live_feed_recompute_on: str = "bar_close"    # bar_close | interval

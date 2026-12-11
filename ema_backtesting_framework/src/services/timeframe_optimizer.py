@@ -16,6 +16,27 @@ from .performance_analyzer import PerformanceAnalyzer
 from .session_manager import write_csv_with_metadata
 
 
+def _canonical_ist_datetime(series):
+    """Normalize a datetime column to a single tz-aware dtype.
+
+    Frames come from different sources (live bar store vs Dhan REST
+    intraday vs Dhan REST daily) and each can parse timestamps into a
+    different numpy unit (us / s / ns). ``pd.merge_asof`` requires the
+    merge key to have the SAME dtype, otherwise it raises
+    ``incompatible merge keys [0] datetime64[us, UTC+05:30] and
+    datetime64[s, UTC+05:30]``. Normalizing both sides to IST + ns
+    makes the anchor merge source-agnostic.
+    """
+    s = pd.to_datetime(series)
+    if s.dt.tz is None:
+        s = s.dt.tz_localize(IST)
+    else:
+        s = s.dt.tz_convert(IST)
+    if hasattr(s.dt, "as_unit"):  # pandas >= 2.0 (pre-2.0 is always ns)
+        s = s.dt.as_unit("ns")
+    return s
+
+
 class TimeframeOptimizer:
     def __init__(self, repository, strategy_factory):
         self.repository = repository
@@ -167,6 +188,32 @@ class TimeframeOptimizer:
                 return _minutes_1d
             return 0
 
+        # Some strategies hard-require a minimum bar count to generate
+        # signals (e.g. EMAStrategy's NAN-GUARD: max(fast, slow, atr) x
+        # warmup multiplier). When the strategy exposes that requirement,
+        # align the TF-suitability preflight with it so TFs the date range
+        # can only half-warm are skipped cleanly instead of crashing inside
+        # the strategy after the preflight let them through.
+        _min_bars_fn = None
+        try:
+            _min_bars_fn = getattr(
+                self.strategy_factory.create(getattr(config, "strategy_type", None)),
+                "min_bars_required", None,
+            )
+        except Exception:
+            _min_bars_fn = None
+
+        def _strategy_min_bars(tf_obj) -> int:
+            if _min_bars_fn is None:
+                return 0
+            try:
+                return max(0, int(_min_bars_fn(replace(config, timeframe=tf_obj))))
+            except Exception:
+                return 0
+
+        def _effective_min_bars(tf_obj, tf_minutes) -> int:
+            return max(_tf_min_bars(config, tf_minutes), _strategy_min_bars(tf_obj))
+
         def _fallback_tf(tf_name):
             if tf_name not in _TF_ORDER:
                 return None
@@ -175,7 +222,7 @@ class TimeframeOptimizer:
                 if frame is None or frame.empty:
                     continue
                 lower_min = _timeframe_minutes(replace(config, timeframe=TimeFrame(lower)))
-                lower_min_bars = _tf_min_bars(config, lower_min)
+                lower_min_bars = _effective_min_bars(TimeFrame(lower), lower_min)
                 if _source_minutes(lower) < lower_min * lower_min_bars:
                     continue
                 return lower
@@ -307,7 +354,7 @@ class TimeframeOptimizer:
                 # resolution (e.g. a 60-min range resampled to 4h is empty).
                 frame = frames.get(tf_name)
                 _tf_min = _timeframe_minutes(replace(config, timeframe=tf))
-                _min_bars = _tf_min_bars(config, _tf_min)
+                _min_bars = _effective_min_bars(tf, _tf_min)
                 _src_min = _source_minutes(tf_name)
                 _insufficient = (
                     (frame is None or frame.empty)
@@ -345,6 +392,13 @@ class TimeframeOptimizer:
                 if anchor is not None:
                     data = data.sort_values("datetime").reset_index(drop=True)
                     merge_dir = str(getattr(cfg, "mtf_merge_asof_direction", "backward") or "backward")
+                    # Normalize both merge keys to the same datetime dtype:
+                    # target frames and anchors can originate from different
+                    # sources (live store vs REST intraday vs REST daily) with
+                    # different units, and merge_asof rejects mixed dtypes.
+                    data["datetime"] = _canonical_ist_datetime(data["datetime"])
+                    anchor = anchor.copy()
+                    anchor["datetime"] = _canonical_ist_datetime(anchor["datetime"])
                     data = pd.merge_asof(data, anchor, on="datetime",
                                          direction=merge_dir)
                     data["htf_trend"] = data["htf_trend"].fillna(0).astype(int)
@@ -358,6 +412,7 @@ class TimeframeOptimizer:
                             "htf_slope": "htf2_slope",
                             "htf_strength": "htf2_strength",
                         })
+                        sec_df["datetime"] = _canonical_ist_datetime(sec_df["datetime"])
                         data = pd.merge_asof(
                             data, sec_df, on="datetime", direction=merge_dir
                         )

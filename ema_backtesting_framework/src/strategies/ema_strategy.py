@@ -49,6 +49,22 @@ class EMAStrategy:
         return max(1, int(round(tw_minutes / tf_min)))
 
     @staticmethod
+    def min_bars_required(config) -> int:
+        """Minimum bar count this strategy needs to generate signals.
+
+        This is the exact NAN-GUARD threshold used by ``generate_signals``.
+        The optimizer's TF-suitability preflight uses it (when the strategy
+        exposes it) to skip timeframes the available range can only
+        half-warm, instead of letting them crash mid-run. Keep in sync with
+        the guard in ``generate_signals``.
+        """
+        fast = int(getattr(config, "ema_fast_period", 9) or 9)
+        slow = int(getattr(config, "ema_slow_period", 15) or 15)
+        atr_period = EMAStrategy._resolve_atr_period(config)
+        warmup_mult = int(getattr(config, "nan_guard_min_warmup_mult", 2) or 2)
+        return max(fast, slow, atr_period) * warmup_mult
+
+    @staticmethod
     def _apply_partial_session_handling(df, config):
         """Detect partial trading sessions and apply the configured handling.
 
@@ -124,7 +140,7 @@ class EMAStrategy:
 
         max_period = max(fast, slow, atr_period)
         warmup_mult = int(getattr(config, "nan_guard_min_warmup_mult", 2) or 2)
-        min_required = max_period * warmup_mult
+        min_required = EMAStrategy.min_bars_required(config)
         if len(df) < min_required:
             raise ValueError(
                 f"[NAN-GUARD] Insufficient data: {len(df)} bars < "

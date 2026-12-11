@@ -42,7 +42,13 @@ def main():
     parser = argparse.ArgumentParser(description="Live market feed backtest")
     parser.add_argument("--symbol", default="NIFTY")
     parser.add_argument("--preset", default="1", help="RR preset key, or 0 for all presets")
-    parser.add_argument("--warmup-days", type=int, default=5)
+    parser.add_argument("--warmup-days", type=int, default=10,
+                        help="Calendar days of history fetched for indicator "
+                             "warm-up (default 10). Higher enables higher "
+                             "timeframes: ~10 for 1h, ~30 for 4h, ~45 for 1d. "
+                             "Larger windows re-backtest more bars on every "
+                             "scan, so scans get slower. Can also be set via "
+                             "LIVE_FEED_WARMUP_DAYS env var.")
     parser.add_argument("--mode", default="incremental", choices=["incremental", "snapshot"])
     parser.add_argument("--trigger-tf", default="1min")
     parser.add_argument("--recompute-on", default="bar_close", choices=["bar_close", "interval"])

@@ -45,7 +45,7 @@ def _build_parser() -> argparse.ArgumentParser:
                         help="poll interval in seconds")
     bridge.add_argument("--symbol", default=None, help="underlying (e.g. NIFTY)")
     bridge.add_argument("--expiry", default=None,
-                        help="weekly | DD-MMM-YYYY | YYYY-MM-DD")
+                        help="weekly | monthly | DD-MMM-YYYY | YYYY-MM-DD")
     bridge.add_argument("--state-file", default=None,
                         help="execution_state JSON path (auto-detected when omitted)")
     return parser

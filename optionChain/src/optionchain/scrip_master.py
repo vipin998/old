@@ -37,6 +37,21 @@ def parse_expiry(text: str) -> date:
     raise ValueError(f"Cannot parse expiry {text!r} (use DD-MMM-YYYY or YYYY-MM-DD)")
 
 
+def itm_target(underlying_price: float, option_type: str,
+               strike_offset: float) -> float:
+    """The strike target for an ITM-biased contract selection.
+
+    A PE is ITM when its strike is ABOVE the underlying; a CE is ITM when
+    its strike is BELOW it. ``strike_offset`` is therefore added for PE and
+    subtracted for CE. An offset of ``0`` returns the underlying price
+    (legacy nearest-strike behaviour).
+    """
+    offset = abs(float(strike_offset or 0.0))
+    if str(option_type or "").strip().upper() == "PE":
+        return float(underlying_price) + offset
+    return float(underlying_price) - offset
+
+
 def _as_int(value, default: int) -> int:
     try:
         return int(float(value))
@@ -136,7 +151,9 @@ class ScripMaster:
         """Resolve the requested expiry to an actual contract expiry date.
 
         ``requested`` may be ``weekly`` (nearest expiry on/after today, capped
-        at ``max_days`` with a nearest-overall fallback) or an explicit date.
+        at ``max_days`` with a nearest-overall fallback), ``monthly`` (the
+        furthest expiry within ``max_days`` - less theta decay for intraday
+        holds), or an explicit date.
         """
         expiries = self.available_expiries(symbol, refresh=refresh)
         if not expiries:
@@ -144,7 +161,16 @@ class ScripMaster:
                 f"No option expiries found for {symbol} in scrip master "
                 f"(cache: {self.cached_csv()})"
             )
-        if str(requested or "").strip().lower() != "weekly":
+        requested_l = str(requested or "").strip().lower()
+        if requested_l == "monthly":
+            upcoming = [d for d in expiries if d >= self.today]
+            if upcoming:
+                within = [d for d in upcoming if (d - self.today).days <= max_days]
+                if within:
+                    return within[-1]   # furthest expiry inside the window
+                return upcoming[0]      # window too small: nearest overall
+            return expiries[-1]
+        if requested_l != "weekly":
             wanted = parse_expiry(str(requested))
             if wanted in expiries:
                 return wanted
@@ -167,13 +193,20 @@ class ScripMaster:
 
     def find_option(self, symbol: str, expiry, option_type: str,
                     underlying_price: float, tolerance: float = 50.0,
+                    strike_offset: float = 0.0,
                     refresh: bool = False) -> OptionContract:
-        """Return the option contract whose strike is nearest to
-        ``underlying_price`` for the given symbol/expiry/type.
+        """Return the option contract for the given symbol/expiry/type.
 
-        A strike farther than ``tolerance`` points is still returned (it is
-        the nearest available) - check ``abs(contract.strike - price)`` if a
-        strict limit is needed.
+        ``strike_offset`` shifts the strike target into the option's ITM
+        direction (PE: above spot, CE: below spot). ``0`` keeps the legacy
+        behaviour of picking the strike nearest to ``underlying_price``. A
+        positive offset buys intrinsic value instead of time value, so the
+        option tracks the index almost 1:1 and bleeds far less theta/vega on
+        intraday holds.
+
+        A strike farther than ``tolerance`` points from the (offset) target
+        is still returned (it is the nearest available) - check
+        ``abs(contract.strike - target)`` if a strict limit is needed.
         """
         if isinstance(expiry, str):
             expiry = parse_expiry(expiry)
@@ -187,7 +220,8 @@ class ScripMaster:
                 f"No {wanted} contracts found for {symbol} expiry "
                 f"{expiry.isoformat()}"
             )
-        best = min(candidates, key=lambda r: abs(r["strike"] - float(underlying_price)))
+        target = itm_target(float(underlying_price), wanted, float(strike_offset or 0.0))
+        best = min(candidates, key=lambda r: abs(r["strike"] - target))
         return OptionContract(
             security_id=best["security_id"],
             trading_symbol=best["trading_symbol"],

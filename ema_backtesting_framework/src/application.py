@@ -126,7 +126,7 @@ class Application(StabilityEngineMixin):
                 print(f"    [{index}/{total}] {day.isoformat()}")
             print("=" * 78)
 
-        warmup_days = max(0, int(getattr(config, "live_feed_warmup_days", 5) or 0))
+        warmup_days = max(0, int(getattr(config, "live_feed_warmup_days", 10) or 0))
         for index, day in enumerate(replay_dates, 1):
             day_config = replace(
                 config,
@@ -290,21 +290,32 @@ class Application(StabilityEngineMixin):
             skip_enabled = str(env_skip).strip().lower() in ("1", "true", "yes", "on")
         skip_presets = set()
         stable_winner = self._get_stable_winner(state_dir)
-        if skip_enabled and stable_winner and stable_winner.get("times_first", 0) >= 2:
+        stable_key = ""
+        if stable_winner and stable_winner.get("times_first", 0) >= 2:
             stable_key = str(stable_winner.get("preset", ""))
             if stable_key not in RR_PRESETS or stable_key == "6":
                 print(f"  [OPT] Ignoring saved stable winner preset {stable_key}: "
                       f"preset is no longer configured.")
-            else:
-                # Get top 2 from last comparison
-                runners_up = self._get_runners_up(state_dir, exclude=stable_key, count=2)
-                allowed = {stable_key} | runners_up
-                skip_presets = {k for k in RR_PRESETS if k not in allowed and k != "6"}
-                if skip_presets:
-                    print(f"  [OPT] Stable winner preset {stable_key} ({stable_winner.get('times_first',0)}x) "
-                          f"- skipping {len(skip_presets)} presets, running {len(RR_PRESETS)-1-len(skip_presets)}")
+                stable_key = ""
+        if skip_enabled and stable_key:
+            # Get top 2 from last comparison
+            runners_up = self._get_runners_up(state_dir, exclude=stable_key, count=2)
+            allowed = {stable_key} | runners_up
+            skip_presets = {k for k in RR_PRESETS if k not in allowed and k != "6"}
+            if skip_presets:
+                print(f"  [OPT] Stable winner preset {stable_key} ({stable_winner.get('times_first',0)}x) "
+                      f"- skipping {len(skip_presets)} presets, running {len(RR_PRESETS)-1-len(skip_presets)}")
 
-        for key, (label, desc, p_sl, p_tp, p_rr, p_use_atr, p_high_wr) in RR_PRESETS.items():
+        # Run the stable winner FIRST so its execution state can be written
+        # as soon as its row completes (~3-5s after bar close) instead of
+        # after the whole sweep (~30s). The post-sweep write at the end of
+        # the live iteration overwrites this file with the final ranked
+        # winner if it changed.
+        preset_items = list(RR_PRESETS.items())
+        if stable_key:
+            preset_items.sort(key=lambda kv: 0 if kv[0] == stable_key else 1)
+
+        for key, (label, desc, p_sl, p_tp, p_rr, p_use_atr, p_high_wr) in preset_items:
             if key == "6":
                 continue  # skip Custom
             if key in skip_presets:
@@ -387,6 +398,27 @@ class Application(StabilityEngineMixin):
                     "_stability_metrics": stability_metrics,
                     "_has_open_positions": open_positions_count > 0,
                 })
+
+                # Fast path for the live option bridge: publish the stable
+                # winner's execution state as soon as its row completes, so
+                # exits are visible seconds after bar close instead of after
+                # the whole sweep (~30s with all presets enabled). The
+                # post-sweep write at the end of the live iteration
+                # overwrites this file with the final ranked winner.
+                if (live_mode and not per_scan_side_effects
+                        and stable_key and key == stable_key):
+                    try:
+                        day = per_day_date or self._today()
+                        self._write_backtest_execution_state(
+                            base_dir, day, config=cfg,
+                            winner=results[-1], state_dir=state_dir,
+                            partial=True,
+                        )
+                        print(f"  [EXEC STATE] Early write after preset "
+                              f"[{key}] {label}")
+                    except Exception as exc:
+                        print(f"  [EXEC STATE] Early write failed for "
+                              f"preset [{key}]: {exc}")
 
         if not results:
             print("No preset produced results.")
@@ -591,11 +623,15 @@ class Application(StabilityEngineMixin):
         return True
 
     def _write_backtest_execution_state(self, base_dir, day_date, config=None,
-                                        winner=None, state_dir=None):
+                                        winner=None, state_dir=None,
+                                        partial: bool = False):
         """Write execution_state_{date}.json for the best run under base_dir.
 
         ``winner`` may be passed explicitly (single-preset / live-feed runs);
         otherwise the best ACTIVE preset is picked from preset_comparison CSVs.
+        ``partial=True`` marks an EARLY write (stable-winner fast path): the
+        bridge should react to exits in it but only enter positions from
+        complete (final) writes.
         """
         import json
 
@@ -610,10 +646,10 @@ class Application(StabilityEngineMixin):
         if winner is None:
             winner = self._best_across_comparisons(base_dir)
         if winner is None:
-            # No tradable winner this scan: never leave phantom open positions
-            # in the execution state. Closed history is preserved.
-            if self._exec_state_clear_stale_open(state_path):
-                print(f"  [EXEC STATE] No winner -- cleared stale open positions")
+            # No tradable winner this scan: keep the existing ledger untouched.
+            # Positions published as open earlier stay open until an explicit
+            # close appears (the option bridge squares them at EOD).
+            print(f"  [EXEC STATE] No winner -- keeping existing execution state")
             return
 
         export_dir = str(winner.get("export_dir", ""))
@@ -627,6 +663,7 @@ class Application(StabilityEngineMixin):
             "win_count": 0,
             "loss_count": 0,
             "order_count": 0,
+            "partial": bool(partial),
             "signal_info": {
                 "smoothed_score": float(winner.get("smoothed_score", 0)),
                 "profit_factor": float(winner.get("profit_factor", 0)),
@@ -726,29 +763,56 @@ class Application(StabilityEngineMixin):
             except Exception as e:
                 print(f"  [EXEC STATE] Error reading signals: {e}")
 
-        state["realized_pnl"] = round(state["realized_pnl"], 2)
-
-        has_data = bool(state["closed_positions"]) or bool(state["open_positions"])
-        if not has_data and os.path.isfile(state_path):
+        # ---- Ledger carry-forward ----
+        # The file is a persistent ledger for the option bridge, not a fresh
+        # snapshot: positions published as open earlier stay open until an
+        # explicit close shows up, so trades never vanish between scans when
+        # the winner preset flips or the re-simulation changes.
+        prev = None
+        if os.path.isfile(state_path):
             try:
-                existing = json.load(open(state_path, encoding="utf-8"))
+                prev = json.load(open(state_path, encoding="utf-8"))
             except Exception:
-                existing = None
-            if isinstance(existing, dict):
-                if existing.get("open_positions"):
-                    # Phantom opens from a stale scan: clear them but keep the
-                    # closed-position history instead of wiping the file.
-                    self._exec_state_clear_stale_open(state_path)
-                    print(f"  [EXEC STATE] No trades for winner -- cleared stale "
-                          f"open positions (closed history preserved)")
-                    return
-                if existing.get("closed_positions"):
-                    print(f"  [EXEC STATE] Skipping overwrite -- existing file has data")
-                    return
+                prev = None
+        if isinstance(prev, dict):
+            prev_open = [p for p in (prev.get("open_positions") or []) if isinstance(p, dict)]
+            prev_closed = [c for c in (prev.get("closed_positions") or []) if isinstance(c, dict)]
+
+            def _pos_key(p):
+                return f"{p.get('entry_time', '')}|{p.get('entry_price', '')}"
+
+            closed_keys = {_pos_key(c) for c in state["closed_positions"]}
+            open_keys = {_pos_key(p) for p in state["open_positions"]}
+            carried = [p for p in prev_open
+                       if _pos_key(p) not in closed_keys and _pos_key(p) not in open_keys]
+            state["open_positions"] = carried + state["open_positions"]
+
+            seen_closed = {_pos_key(c) for c in state["closed_positions"]}
+            state["closed_positions"] += [
+                c for c in prev_closed if _pos_key(c) not in seen_closed
+            ]
+
+            # Recompute the summary over the merged ledger
+            state["realized_pnl"] = 0.0
+            state["win_count"] = 0
+            state["loss_count"] = 0
+            for c in state["closed_positions"]:
+                try:
+                    rp = float(c.get("realized_pnl"))
+                except (TypeError, ValueError):
+                    rp = 0.0
+                state["realized_pnl"] += rp
+                if rp > 0:
+                    state["win_count"] += 1
+                else:
+                    state["loss_count"] += 1
+            state["order_count"] = len(state["closed_positions"]) + len(state["open_positions"])
+
+        state["realized_pnl"] = round(state["realized_pnl"], 2)
 
         with open(state_path, "w") as f:
             json.dump(state, f, indent=2, default=str)
-        if has_data:
+        if state["closed_positions"] or state["open_positions"]:
             print(f"Saved: {state_path}")
         return state_path
 
@@ -937,6 +1001,18 @@ class Application(StabilityEngineMixin):
         from src.services.ist_timezone import is_trading_day, ist_today
 
         config = apply_live_feed_env_overrides(config)
+        if not bool(getattr(config, "replay_enabled", False)):
+            # Keep start_date aligned with the effective warm-up window so the
+            # LIVE_FEED_WARMUP_DAYS env override (applied above) actually
+            # controls the live warm-up fetch: in live mode warm_up() reads
+            # cfg.start_date, not live_feed_warmup_days. Only extend -- a
+            # user-provided start_date older than the window is preserved.
+            warmup_days = max(0, int(getattr(config, "live_feed_warmup_days", 10) or 0))
+            eff_start = (ist_today() - timedelta(days=warmup_days)).isoformat()
+            if str(getattr(config, "start_date", "")) > eff_start:
+                config = replace(config, start_date=eff_start)
+                print(f"  [LIVE-FEED] warm-up window extended to {warmup_days} "
+                      f"day(s) -> {eff_start}")
         if not _validated:
             if not self._prepare_backtest(config, config.preset_label or "live feed"):
                 print("  ABORT: Config validation errors must be fixed before running.")
@@ -974,7 +1050,9 @@ class Application(StabilityEngineMixin):
         self._live_feed_log(
             session_dir,
             f"session start | symbol={cfg.symbol} | mode={cfg.live_feed_mode} "
-            f"| trigger={cfg.live_feed_trigger_tf} | run_until={cfg.live_feed_run_until}",
+            f"| trigger={cfg.live_feed_trigger_tf} | run_until={cfg.live_feed_run_until} "
+            f"| warmup_days={getattr(cfg, 'live_feed_warmup_days', '?')} "
+            f"| warmup_from={getattr(cfg, 'start_date', '?')}",
         )
 
         store = LiveBarStore(session_dir, config=cfg, logger=logger)
@@ -1153,7 +1231,7 @@ class Application(StabilityEngineMixin):
         )
         self._clock = clock
 
-        warmup_days = max(0, int(getattr(config, "live_feed_warmup_days", 5) or 0))
+        warmup_days = max(0, int(getattr(config, "live_feed_warmup_days", 10) or 0))
         from datetime import timedelta
         start_date = (replay_date - timedelta(days=warmup_days)).isoformat()
         root_dir = os.path.join("exports", f"replay_{replay_date.strftime('%Y%m%d')}")
@@ -1849,7 +1927,7 @@ class Application(StabilityEngineMixin):
         )
         self._clock = clock
 
-        warmup_days = max(0, int(getattr(config, "live_feed_warmup_days", 5) or 0))
+        warmup_days = max(0, int(getattr(config, "live_feed_warmup_days", 10) or 0))
         start_date = (replay_date - timedelta(days=warmup_days)).isoformat()
         root_dir = os.path.join("exports", f"replay_{replay_date.strftime('%Y%m%d')}")
         scanner_dir = os.path.join(root_dir, "scanner")

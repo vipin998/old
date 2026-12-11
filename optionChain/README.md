@@ -16,7 +16,7 @@ real Dhan account:
 
 | framework JSON | bridge action |
 |---|---|
-| position appears in `open_positions` | **buy** the option: `direction BUY` -> CE, `direction SELL` -> PE, strike nearest to `entry_price` (within `BRIDGE_STRIKE_TOLERANCE` points), `quantity` in lots (Dhan qty = lots x lot size from the Dhan scrip master) |
+| position appears in `open_positions` | **buy** the option: `direction BUY` -> CE, `direction SELL` -> PE, strike at `BRIDGE_STRIKE_OFFSET` points ITM of `entry_price` (`0` = nearest strike, within `BRIDGE_STRIKE_TOLERANCE` points), `quantity` in lots (Dhan qty = lots x lot size from the Dhan scrip master) |
 | position moves to `closed_positions` (matched by `entry_time` + `entry_price`) | **sell** the same contract to square off |
 | after `BRIDGE_EOD_SQUARE_OFF_TIME` (IST) | square off everything still open |
 
@@ -104,9 +104,11 @@ DHAN_CLIENT_ID=...
 DHAN_ACCESS_TOKEN=...
 BRIDGE_EXPORTS_DIR=C:\Users\ADMIN\Desktop\old\ema_backtesting_framework\exports
 BRIDGE_OPTION_SYMBOL=NIFTY
-BRIDGE_OPTION_EXPIRY=weekly        # or e.g. 11-DEC-2026 / 2026-12-11
+BRIDGE_OPTION_EXPIRY=monthly        # weekly | monthly | explicit date (e.g. 11-DEC-2026)
+BRIDGE_OPTION_EXPIRY_MAX_DAYS=45    # monthly: window for the furthest expiry
+BRIDGE_STRIKE_OFFSET=120            # points ITM of entry_price; 0 = nearest strike
 BRIDGE_STRIKE_TOLERANCE=50
-BRIDGE_DRY_RUN=true                # !!! keep true until you are sure
+BRIDGE_DRY_RUN=true                 # !!! keep true until you are sure
 ```
 
 One-off scan against a specific execution_state file:

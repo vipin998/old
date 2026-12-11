@@ -38,7 +38,7 @@ class TestDefaults:
         assert cfg.live_feed_enabled is True
         assert cfg.live_feed_mode == "snapshot"
         assert cfg.live_feed_trigger_tf == "5min"
-        assert cfg.live_feed_warmup_days == 5
+        assert cfg.live_feed_warmup_days == 10
 
     def test_env_override(self, monkeypatch):
         monkeypatch.setenv("LIVE_FEED_MODE", "snapshot")

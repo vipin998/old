@@ -150,7 +150,7 @@ class InputHandler:
 
         live_feed_enabled = False
         live_feed_mode = "incremental"
-        live_feed_warmup_days = 5
+        live_feed_warmup_days = 10
         live_feed_feed_mode = "quote"
         live_feed_recompute_on = "bar_close"
         live_feed_recompute_interval_sec = 60
@@ -171,7 +171,7 @@ class InputHandler:
 
             if data_source_choice == '2':
                 live_feed_enabled = True
-                default_warmup = os.getenv('LIVE_FEED_WARMUP_DAYS', '5')
+                default_warmup = os.getenv('LIVE_FEED_WARMUP_DAYS', '10')
                 live_feed_warmup_days = int(
                     input(f'Warm-up days from history (default {default_warmup}): ').strip()
                     or default_warmup

@@ -57,9 +57,13 @@ class BridgeConfig:
 
     # Option contract selection
     option_symbol: str = "NIFTY"
-    option_expiry: str = "weekly"  # "weekly" | DD-MMM-YYYY | YYYY-MM-DD
-    option_expiry_max_days: int = 8
-    strike_tolerance: float = 50.0  # points up/down around entry_price
+    option_expiry: str = "monthly"   # "weekly" | "monthly" | DD-MMM-YYYY | YYYY-MM-DD
+    option_expiry_max_days: int = 45  # weekly: cap on nearest expiry; monthly: window for furthest expiry
+    strike_tolerance: float = 50.0  # points up/down around the strike target
+    strike_offset: float = 120.0    # points ITM from entry_price (PE: above spot,
+                                    # CE: below spot). 0 = legacy nearest-strike.
+                                    # Deep-ITM picks cut theta/vega bleed so the
+                                    # option tracks the index ~1:1 intraday.
     default_lot_size: int = 75      # fallback when scrip master is unavailable
 
     # Order parameters
@@ -69,8 +73,10 @@ class BridgeConfig:
     validity: str = "DAY"
 
     # Loop / safety
-    poll_seconds: float = 10.0
-    watch_debounce_ms: int = 250    # coalesce file-change events (watcher mode)
+    poll_seconds: float = 2.0       # polling fallback interval (watcher mode is event-driven)
+    watch_debounce_ms: int = 100    # coalesce file-change events (watcher mode)
+    phantom_exit_ticks: int = 3     # ticks a position may be missing from both
+                                    # framework lists before it is retired
     once: bool = False
     dry_run: bool = True            # NEVER place real orders unless set false
     record_premiums: bool = True    # auto-fill OptionEntryPr/OptionExitPr

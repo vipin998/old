@@ -135,16 +135,18 @@ def _seed_winner_history(state_dir, winner="1", times_first=2):
     the 2 warm-up scans that would normally accumulate the #1 tally."""
     today = datetime.now().strftime("%Y%m%d")
     presets = [str(k) for k in range(1, 32) if k != 6]
-    hist = os.path.join(str(state_dir), f"preset_winner_history_{today}.csv")
-    pd.DataFrame([
+    rows = [
         {"preset": p, "times_first": times_first if p == winner else 0}
         for p in presets
-    ]).to_csv(hist, index=False)
+    ]
+    # The stable-winner lookup reads the TOP row of the latest comparison,
+    # so the seeded winner must sort first.
+    rows.sort(key=lambda r: -int(r["times_first"]))
+    hist = os.path.join(str(state_dir), f"preset_winner_history_{today}.csv")
+    pd.DataFrame(rows).to_csv(hist, index=False)
     comp = os.path.join(str(state_dir), "preset_comparison_seed.csv")
     pd.DataFrame([
-        {"preset": p, "label": f"P{p}",
-         "times_first": times_first if p == winner else 0}
-        for p in presets
+        {**r, "label": f"P{r['preset']}"} for r in rows
     ]).to_csv(comp, index=False)
 
 
@@ -203,6 +205,123 @@ def test_stable_winner_skip_can_be_disabled(tmp_path, monkeypatch):
     df = run_scan("scan_attr_off")
     assert len(df) > 3
     assert set(df["preset"].astype(str)) >= {"1", "14", "31"}
+
+
+def test_execution_state_ledger_keeps_published_opens(tmp_path):
+    """A position published as open stays in execution_state across scans
+    until an explicit close appears - it never vanishes because the winner
+    preset flipped or the re-simulation changed."""
+    import json
+
+    from src.services.ist_timezone import ist_today
+
+    day = ist_today()
+    state_path = tmp_path / f"execution_state_{day.isoformat()}.json"
+    prev = {
+        "executed_signals": [],
+        "open_positions": [
+            {
+                "direction": "BUY", "quantity": 1, "entry_price": 25931.25,
+                "entry_time": "2026-12-11 14:11:00", "pattern": "Breakout",
+                "label": "Ultra Tight Scalp", "best_tf": "1min",
+                "stop_loss": None, "target": None, "unrealized_pnl": 0.0,
+                "created_at": "2026-12-11 14:11:00",
+            }
+        ],
+        "closed_positions": [],
+        "realized_pnl": 0.0, "win_count": 0, "loss_count": 0, "order_count": 1,
+        "signal_info": {},
+    }
+    state_path.write_text(json.dumps(prev))
+
+    export_dir = tmp_path / "run"
+    export_dir.mkdir()
+    pd.DataFrame(columns=[
+        "timeframe", "trade_id", "entry_time", "entry_price", "quantity",
+        "trade_type", "exit_time", "exit_price", "pnl", "pnl_pct", "mfe",
+        "mae", "mfe_pct", "mae_pct", "pattern", "reason", "breakeven_used",
+        "trailing_stop_hit", "corrupted", "is_warmup", "entry_slippage_pct",
+        "exit_slippage_pct", "total_slippage_pnl",
+    ]).to_csv(export_dir / "trades_1min.csv", index=False)
+
+    winner = {
+        "preset": "1", "label": "Balanced (recommended)", "best_tf": "1min",
+        "smoothed_score": 0.0, "profit_factor": 0.0, "total_pnl": 0.0,
+        "export_dir": str(export_dir),
+    }
+    cfg = BacktestConfig(symbol="NIFTY", start_date="2026-01-01",
+                         end_date="2026-01-02")
+    Application()._write_backtest_execution_state(
+        str(export_dir), day, config=cfg, winner=winner, state_dir=str(tmp_path))
+
+    new_state = json.loads(state_path.read_text())
+    opens = new_state["open_positions"]
+    assert any(
+        p.get("entry_time") == "2026-12-11 14:11:00"
+        and abs(float(p.get("entry_price", 0)) - 25931.25) < 1e-9
+        for p in opens
+    ), f"published open position was dropped: {opens}"
+
+
+def test_early_execution_state_write_after_stable_winner(tmp_path, monkeypatch):
+    """With a stable winner, its execution state is written as soon as its
+    row completes - before the rest of the full sweep - so the live bridge
+    sees exits within seconds of bar close instead of after all presets."""
+    monkeypatch.setenv("LIVE_SKIP_PRESETS_ENABLED", "false")
+    bars = _synthetic_bars()
+    config = BacktestConfig(
+        symbol="NIFTY",
+        start_date=str(bars["datetime"].min().date()),
+        end_date=str(bars["datetime"].max().date()),
+        data_source="dhan_live_feed",
+        live_feed_enabled=True,
+        live_mode=True,
+        today_only=True,
+        selected_timeframes=[TimeFrame.M15],
+        run_plan="gradual",
+        min_trades_for_ranking=1,
+        live_feed_persist_ticks=False,
+        live_feed_persist_bars=False,
+    )
+    app = Application()
+    app.container._live_feed_repository = FakeLiveRepository(bars)
+    _seed_winner_history(tmp_path, winner="14")
+
+    from src.services.timeframe_optimizer import TimeframeOptimizer as _TO
+    original_optimize = _TO.optimize
+    state = {"optimize_calls": 0, "writes": []}
+
+    def counting_optimize(self, *args, **kwargs):
+        state["optimize_calls"] += 1
+        return original_optimize(self, *args, **kwargs)
+
+    monkeypatch.setattr(_TO, "optimize", counting_optimize)
+
+    original_write = app._write_backtest_execution_state
+
+    def spy_write(*args, **kwargs):
+        state["writes"].append({
+            "winner": (kwargs.get("winner") or {}).get("preset"),
+            "optimize_calls_so_far": state["optimize_calls"],
+        })
+        return original_write(*args, **kwargs)
+
+    monkeypatch.setattr(app, "_write_backtest_execution_state", spy_write)
+
+    app._run_all_presets(
+        config,
+        live_mode=True,
+        per_scan_side_effects=False,
+        base_dir_override=str(tmp_path / "scan"),
+        state_dir_override=str(tmp_path),
+    )
+
+    assert state["writes"], "no execution-state write happened"
+    # First write: the stable winner, immediately after its own row.
+    assert state["writes"][0]["winner"] == "14"
+    assert state["writes"][0]["optimize_calls_so_far"] == 1
+    # The rest of the sweep still ran afterwards.
+    assert state["optimize_calls"] > 1
 
 
 def test_live_all_presets_iteration_writes_execution_state(tmp_path, monkeypatch):
@@ -291,9 +410,11 @@ def _write_exec_state(path, open_positions=(), closed_positions=()):
         json.dump(data, f)
 
 
-def test_exec_state_stale_clearing_end_to_end(tmp_path):
-    """_write_backtest_execution_state must clear phantom open_positions when
-    there is no winner / no trades, and overwrite normally with a winner."""
+def test_exec_state_ledger_end_to_end(tmp_path):
+    """_write_backtest_execution_state is a persistent ledger: published open
+    positions survive across scans (no-winner scans leave the file untouched,
+    a winner with no trades carries the previous opens forward) and only an
+    explicit matching close removes them."""
     import json
     from datetime import date as _date
 
@@ -303,7 +424,7 @@ def test_exec_state_stale_clearing_end_to_end(tmp_path):
     config = BacktestConfig(symbol="NIFTY", start_date="2026-11-25",
                             end_date="2026-12-01")
 
-    # --- Scenario A: no ACTIVE winner -> stale open_positions cleared.
+    # --- Scenario A: no winner -> file untouched, opens preserved.
     _write_exec_state(state_path, open_positions=[{
         "direction": "BUY", "entry_price": 26076.3,
         "entry_time": "2026-12-01 09:30:00", "label": "Legacy RR=2",
@@ -313,10 +434,10 @@ def test_exec_state_stale_clearing_end_to_end(tmp_path):
         str(tmp_path), day, config, winner=None, state_dir=str(tmp_path))
     with open(state_path) as f:
         after = json.load(f)
-    assert after["open_positions"] == []                       # phantom gone
-    assert len(after["closed_positions"]) == 1                 # history kept
+    assert len(after["open_positions"]) == 1                # kept, not cleared
+    assert len(after["closed_positions"]) == 1              # history kept
 
-    # --- Scenario B: winner exists but has no trades -> also cleared.
+    # --- Scenario B: winner exists but has no trades -> opens carried forward.
     _write_exec_state(state_path, open_positions=[{
         "direction": "BUY", "entry_price": 26076.3,
         "entry_time": "2026-12-01 09:30:00", "label": "Legacy RR=2",
@@ -331,9 +452,11 @@ def test_exec_state_stale_clearing_end_to_end(tmp_path):
         state_dir=str(tmp_path))
     with open(state_path) as f:
         after = json.load(f)
-    assert after["open_positions"] == []
+    assert len(after["open_positions"]) == 1                # carried forward
 
     # --- Scenario C: winner with a closed trade -> normal overwrite.
+    # The closed trade matches the carried open's key, so the open is
+    # dropped and the close is recorded.
     trade_dir = os.path.join(str(tmp_path), "trades")
     os.makedirs(trade_dir, exist_ok=True)
     with open(os.path.join(trade_dir, "trades_5min.csv"), "w") as f:
@@ -352,6 +475,7 @@ def test_exec_state_stale_clearing_end_to_end(tmp_path):
     with open(state_path) as f:
         after = json.load(f)
     assert len(after["closed_positions"]) == 1
+    assert after["open_positions"] == []                    # matched close removed it
     closed = after["closed_positions"][0]
     assert closed["exit_reason"] == "Stop loss"
     assert closed["exit_time"] == "2026-12-01 10:05:00"

@@ -60,6 +60,15 @@ def test_pick_expiry_weekly(master):
     assert master.pick_expiry("NIFTY", "weekly", max_days=1) == date(2026, 12, 10)
 
 
+def test_pick_expiry_monthly(master):
+    # furthest expiry within the window (Dec 17 beats Dec 10)
+    assert master.pick_expiry("NIFTY", "monthly", max_days=45) == date(2026, 12, 17)
+    # window too small to reach Dec 17 -> nearest within it
+    assert master.pick_expiry("NIFTY", "monthly", max_days=2) == date(2026, 12, 10)
+    # case-insensitive
+    assert master.pick_expiry("NIFTY", "MONTHLY", max_days=45) == date(2026, 12, 17)
+
+
 def test_pick_expiry_explicit(master):
     assert master.pick_expiry("NIFTY", "10-DEC-2026") == date(2026, 12, 10)
     assert master.pick_expiry("NIFTY", "2026-12-17") == date(2026, 12, 17)
@@ -88,6 +97,20 @@ def test_find_option_pe_and_tolerance(master):
 def test_find_option_missing_raises(master):
     with pytest.raises(ValueError):
         master.find_option("NIFTY", "2030-01-01", "CE", 25600.0)
+
+
+def test_find_option_itm_offset(master):
+    # PE: offset pushes the target ABOVE spot (ITM puts)
+    pe = master.find_option("NIFTY", "2026-12-10", "PE", 25670.0, strike_offset=120.0)
+    assert pe.strike == 25800.0   # target 25790 -> nearest strike 25800
+
+    # CE: offset pushes the target BELOW spot (ITM calls)
+    ce = master.find_option("NIFTY", "2026-12-10", "CE", 25661.95, strike_offset=100.0)
+    assert ce.strike == 25600.0   # target 25561.95 -> nearest strike 25600
+
+    # zero offset keeps the legacy nearest-strike behaviour
+    atm = master.find_option("NIFTY", "2026-12-10", "CE", 25661.95, strike_offset=0.0)
+    assert atm.strike == 25650.0
 
 
 def test_parse_expiry_formats():

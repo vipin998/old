@@ -36,8 +36,14 @@ class FakeScrip:
     def pick_expiry(self, symbol, requested="weekly", max_days=8):
         return self.expiry
 
-    def find_option(self, symbol, expiry, option_type, underlying_price, tolerance=50.0):
-        strike = round(float(underlying_price) / 50.0) * 50
+    def find_option(self, symbol, expiry, option_type, underlying_price,
+                    tolerance=50.0, strike_offset=0.0):
+        price = float(underlying_price)
+        if option_type == "PE":
+            price += float(strike_offset or 0.0)
+        else:
+            price -= float(strike_offset or 0.0)
+        strike = round(price / 50.0) * 50
         self.calls.append((option_type, strike))
         return OptionContract(
             security_id=f"{option_type}-{int(strike)}",
@@ -108,7 +114,7 @@ def _pos(direction="BUY", qty=1, entry_time="2026-12-04 10:12:00",
     return pos
 
 
-def _write_state(path, open_positions=None, closed_positions=None):
+def _write_state(path, open_positions=None, closed_positions=None, partial=False):
     data = {
         "executed_signals": [],
         "open_positions": open_positions or [],
@@ -116,6 +122,8 @@ def _write_state(path, open_positions=None, closed_positions=None):
         "realized_pnl": 0.0, "win_count": 0, "loss_count": 0, "order_count": 0,
         "signal_info": {"preset": "10", "label": "Quick Profit Lock", "best_tf": "3min"},
     }
+    if partial:
+        data["partial"] = True
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data))
@@ -127,6 +135,7 @@ def _cfg(tmp_path, **overrides):
     cfg.execution_state_path = str(tmp_path / "execution_state.json")
     cfg.dry_run = False
     cfg.poll_seconds = 0.1
+    cfg.strike_offset = 0.0   # these tests assert the legacy nearest-strike behaviour
     for key, value in overrides.items():
         setattr(cfg, key, value)
     return cfg
@@ -190,6 +199,35 @@ def test_sell_direction_buys_put(tmp_path):
     assert buys[0]["security_id"] == "PE-25650"
     saved = _saved(tmp_path)
     assert saved["positions"][KEY_BUY]["option_type"] == "PE"
+
+
+def test_strike_offset_buys_itm_call(tmp_path):
+    """BUY with strike_offset=120: strike target is 120 pts BELOW spot."""
+    clock = FixedClock(datetime(2026, 12, 4, 10, 30, tzinfo=IST))
+    client = FakeDhanClient()
+    cfg, bridge = _bridge(tmp_path, clock, client=client, strike_offset=120.0)
+    _write_state(cfg.execution_state_path, open_positions=[_pos("BUY")])
+
+    bridge.tick()
+    buys = _buys(client)
+    assert len(buys) == 1
+    # 25661.95 - 120 = 25541.95 -> nearest /50 strike = 25550 (ITM CE)
+    assert buys[0]["security_id"] == "CE-25550"
+    assert _saved(tmp_path)["positions"][KEY_BUY]["strike"] == 25550.0
+
+
+def test_strike_offset_buys_itm_put(tmp_path):
+    """SELL with strike_offset=120: strike target is 120 pts ABOVE spot."""
+    clock = FixedClock(datetime(2026, 12, 4, 10, 30, tzinfo=IST))
+    client = FakeDhanClient()
+    cfg, bridge = _bridge(tmp_path, clock, client=client, strike_offset=120.0)
+    _write_state(cfg.execution_state_path, open_positions=[_pos("SELL")])
+
+    bridge.tick()
+    buys = _buys(client)
+    assert len(buys) == 1
+    # 25661.95 + 120 = 25781.95 -> nearest /50 strike = 25800 (ITM PE)
+    assert buys[0]["security_id"] == "PE-25800"
 
 
 def test_quantity_is_in_lots_times_lot_size(tmp_path):
@@ -286,6 +324,52 @@ def test_framework_close_triggers_sell(tmp_path):
     assert len(_sells(client)) == 1
 
 
+def test_save_state_enriches_option_pnl_and_totals(tmp_path):
+    """_save_state annotates each position with realized_option_pnl
+    (ExitPr - EntryPr) under framework_exit and writes combined totals
+    blocks (overall + per trading day). Positions without both premiums
+    are left untouched."""
+    clock = FixedClock(datetime(2026, 12, 4, 10, 30, tzinfo=IST))
+    cfg, bridge = _bridge(tmp_path, clock, client=None)
+    bridge.state["positions"] = {
+        "2026-12-03 10:00:00|1": {
+            "entry_time": "2026-12-03 10:00:00",
+            "framework_exit": {"realized_pnl": -6.4},
+            "OptionEntryPr": 148.8, "OptionExitPr": 123.15,
+        },
+        "2026-12-04 10:00:00|2": {
+            "entry_time": "2026-12-04 10:00:00",
+            "framework_exit": {"realized_pnl": 10.0},
+            "OptionEntryPr": 50.0, "OptionExitPr": None,
+        },
+        "2026-12-04 11:00:00|3": {
+            "entry_time": "2026-12-04 11:00:00",
+            "framework_exit": {"realized_pnl": 5.0},
+        },
+    }
+    bridge._save_state()
+
+    saved = json.loads(bridge.state_path.read_text())
+    assert saved["positions"]["2026-12-03 10:00:00|1"]["framework_exit"][
+        "realized_option_pnl"] == -25.65
+    assert "realized_option_pnl" not in saved["positions"]["2026-12-04 10:00:00|2"]["framework_exit"]
+    assert "realized_option_pnl" not in saved["positions"]["2026-12-04 11:00:00|3"]["framework_exit"]
+    assert saved["totals"] == {
+        "total_realized_pnl": 8.6,
+        "total_realized_option_pnl": -25.65,
+    }
+    assert saved["daily_totals"] == {
+        "2026-12-03": {
+            "total_realized_pnl": -6.4,
+            "total_realized_option_pnl": -25.65,
+        },
+        "2026-12-04": {
+            "total_realized_pnl": 15.0,
+            "total_realized_option_pnl": 0.0,
+        },
+    }
+
+
 def test_position_missing_from_both_lists_is_not_exited(tmp_path):
     clock = FixedClock(datetime(2026, 12, 4, 10, 30, tzinfo=IST))
     client = FakeDhanClient()
@@ -298,6 +382,58 @@ def test_position_missing_from_both_lists_is_not_exited(tmp_path):
     assert report["exited"] == []
     assert _sells(client) == []
     assert _saved(tmp_path)["positions"][KEY_BUY]["status"] == "OPEN"
+
+
+def test_partial_state_skips_entries_but_processes_exits(tmp_path):
+    clock = FixedClock(datetime(2026, 12, 4, 10, 30, tzinfo=IST))
+    client = FakeDhanClient()
+    cfg, bridge = _bridge(tmp_path, clock, client=client)
+
+    _write_state(cfg.execution_state_path, open_positions=[_pos("BUY")])
+    bridge.tick()
+    assert len(_buys(client)) == 1
+
+    closed = _pos("BUY", exit_price=25791.99, exit_time="2026-12-04 10:48:00",
+                  exit_reason="Target", realized_pnl=130.04)
+    _write_state(
+        cfg.execution_state_path,
+        open_positions=[_pos("SELL", entry_time="2026-12-04 10:14:00",
+                             entry_price=25680.0)],
+        closed_positions=[closed],
+        partial=True,
+    )
+    report = bridge.tick()
+
+    # the new position from the partial write is NOT entered...
+    assert report["entered"] == []
+    assert len(_buys(client)) == 1
+    # ...but the close IS processed (that's the whole point of early writes)
+    assert report["exited"] == [KEY_BUY]
+    assert len(_sells(client)) == 1
+
+
+def test_phantom_position_retired_after_missing_ticks(tmp_path):
+    clock = FixedClock(datetime(2026, 12, 4, 10, 30, tzinfo=IST))
+    client = FakeDhanClient()
+    cfg, bridge = _bridge(tmp_path, clock, client=client)
+    _write_state(cfg.execution_state_path, open_positions=[_pos("BUY")])
+    bridge.tick()
+    assert len(_buys(client)) == 1
+
+    # the position vanishes from both lists - a couple of ticks are tolerated
+    _write_state(cfg.execution_state_path, open_positions=[], closed_positions=[])
+    for _ in range(2):
+        report = bridge.tick()
+        assert report["exited"] == []
+        assert _saved(tmp_path)["positions"][KEY_BUY]["status"] == "OPEN"
+
+    # 3rd consecutive missing tick -> retired
+    report = bridge.tick()
+    assert report["exited"] == [KEY_BUY]
+    entry = _saved(tmp_path)["positions"][KEY_BUY]
+    assert entry["status"] == "EXITED"
+    assert entry["exit_reason"] == "missing_from_framework"
+    assert len(_sells(client)) == 1
 
 
 def test_eod_square_off_exits_remaining_positions(tmp_path):

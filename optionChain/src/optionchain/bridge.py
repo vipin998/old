@@ -7,7 +7,8 @@ How it works
 * Every position appearing under ``open_positions`` is entered for real:
   ``direction BUY``  -> buy the CE (call),
   ``direction SELL`` -> buy the PE (put),
-  strike nearest to ``entry_price`` (tolerance: ``strike_tolerance`` points),
+  strike at ``strike_offset`` points ITM of ``entry_price`` (0 = nearest
+  strike; tolerance: ``strike_tolerance`` points),
   ``quantity`` is in LOTS (Dhan quantity = lots x lot size from the scrip
   master).
 * When the framework closes the position (it moves to ``closed_positions``,
@@ -38,7 +39,7 @@ from zoneinfo import ZoneInfo
 from .config import BridgeConfig
 from .dhan_client import DhanClient, DhanError
 from .execution_state import find_execution_state, load_state, position_map
-from .scrip_master import ScripMaster
+from .scrip_master import ScripMaster, itm_target
 
 try:
     IST = ZoneInfo("Asia/Kolkata")
@@ -50,6 +51,15 @@ except Exception:  # no system tzdata (e.g. Windows without the tzdata pkg)
 log = logging.getLogger("optionchain.bridge")
 
 _CORR_ALLOWED = re.compile(r"[^a-zA-Z0-9 _-]")
+
+
+def _entry_day(entry: dict) -> str:
+    """Day bucket ('YYYY-MM-DD') for a position's entry_time, or ''."""
+    raw = str(entry.get("entry_time") or entry.get("key") or "").strip()
+    day = raw[:10]
+    if len(day) == 10 and day[4] == "-" and day[7] == "-":
+        return day
+    return ""
 
 
 def _ist_now() -> datetime:
@@ -96,11 +106,70 @@ class LiveOrderBridge:
         return {"day": "", "positions": {}, "daily_orders": 0}
 
     def _save_state(self) -> None:
+        self._enrich_pnl_totals()
         self.state["updated_at"] = self.clock().isoformat()
         tmp = self.state_path.with_suffix(".tmp")
         with tmp.open("w", encoding="utf-8") as fh:
             json.dump(self.state, fh, indent=2, default=str)
         tmp.replace(self.state_path)
+
+    def _enrich_pnl_totals(self) -> None:
+        """Annotate positions with option PnL and add combined totals.
+
+        For every position that has BOTH OptionEntryPr and OptionExitPr, the
+        premium diff (ExitPr - EntryPr) is stored as
+        ``framework_exit.realized_option_pnl`` right below the framework's
+        ``realized_pnl``. A top-level ``totals`` block sums
+        ``realized_pnl`` (framework/futures) and ``realized_option_pnl``
+        (option premium diff), and a ``daily_totals`` block repeats the same
+        two numbers per trading day (keyed by the position's entry date).
+        """
+        total_fw = 0.0
+        total_opt = 0.0
+        fw_by_day: Dict[str, float] = {}
+        opt_by_day: Dict[str, float] = {}
+        for entry in (self.state.get("positions") or {}).values():
+            if not isinstance(entry, dict):
+                continue
+            day = _entry_day(entry)
+            exit_block = entry.get("framework_exit")
+            realized = exit_block.get("realized_pnl") if isinstance(exit_block, dict) else None
+            if realized is not None:
+                try:
+                    rp = float(realized)
+                except (TypeError, ValueError):
+                    rp = None
+                if rp is not None:
+                    total_fw += rp
+                    if day:
+                        fw_by_day[day] = fw_by_day.get(day, 0.0) + rp
+            entry_pr = entry.get("OptionEntryPr")
+            exit_pr = entry.get("OptionExitPr")
+            if entry_pr is None or exit_pr is None:
+                continue
+            try:
+                opt_pnl = round(float(exit_pr) - float(entry_pr), 2)
+            except (TypeError, ValueError):
+                continue
+            total_opt += opt_pnl
+            if day:
+                opt_by_day[day] = opt_by_day.get(day, 0.0) + opt_pnl
+            if not isinstance(exit_block, dict):
+                exit_block = {}
+                entry["framework_exit"] = exit_block
+            exit_block["realized_option_pnl"] = opt_pnl
+        self.state["totals"] = {
+            "total_realized_pnl": round(total_fw, 2),
+            "total_realized_option_pnl": round(total_opt, 2),
+        }
+        days = sorted(set(fw_by_day) | set(opt_by_day))
+        self.state["daily_totals"] = {
+            d: {
+                "total_realized_pnl": round(fw_by_day.get(d, 0.0), 2),
+                "total_realized_option_pnl": round(opt_by_day.get(d, 0.0), 2),
+            }
+            for d in days
+        }
 
     def _roll_day(self) -> None:
         """Reset per-day counters and retire positions left open from a
@@ -195,40 +264,49 @@ class LiveOrderBridge:
         open_map = position_map(state, "open_positions")
         closed_map = position_map(state, "closed_positions")
         open_keys = set(open_map)
+        partial = bool(state.get("partial", False))
+        if partial:
+            log.info("Partial execution_state (early write) - processing exits only")
 
-        # 1) New entries -> buy options
+        # 1) New entries -> buy options (skipped on partial/early writes so
+        # the bridge only enters from the final ranked winner's state)
         attempted_now = set()
-        for key in sorted(open_keys):
-            if key not in self.state.get("positions", {}):
-                attempted_now.add(key)
-                if self._enter(key, open_map[key]):
-                    report["entered"].append(key)
+        if not partial:
+            for key in sorted(open_keys):
+                if key not in self.state.get("positions", {}):
+                    attempted_now.add(key)
+                    if self._enter(key, open_map[key]):
+                        report["entered"].append(key)
 
         # 1b) Retry failed entries (contract resolution and order placement).
         # Only on later ticks - never twice within the same tick.
-        for key, entry in list(self.state.get("positions", {}).items()):
-            if entry.get("status") != "RETRY" or key not in open_keys or key in attempted_now:
-                continue
-            if not entry.get("security_id"):
-                # Resolution failed previously - try again (capped attempts)
-                entry["entry_attempts"] = int(entry.get("entry_attempts", 0)) + 1
-                if entry["entry_attempts"] > max(1, self.cfg.entry_retry_attempts):
-                    entry["status"] = "FAILED"
-                    entry["error"] = (entry.get("error") or "") + \
-                        f" (gave up after {entry['entry_attempts']} attempts)"
-                    log.error("[%s] %s", key, entry["error"])
+        if not partial:
+            for key, entry in list(self.state.get("positions", {}).items()):
+                if entry.get("status") != "RETRY" or key not in open_keys or key in attempted_now:
                     continue
-                if not self._resolve_contract(entry):
-                    continue
-            self._place_entry_order(entry)
-            if entry.get("status") == "OPEN":
-                report["entered"].append(key)
+                if not entry.get("security_id"):
+                    # Resolution failed previously - try again (capped attempts)
+                    entry["entry_attempts"] = int(entry.get("entry_attempts", 0)) + 1
+                    if entry["entry_attempts"] > max(1, self.cfg.entry_retry_attempts):
+                        entry["status"] = "FAILED"
+                        entry["error"] = (entry.get("error") or "") + \
+                            f" (gave up after {entry['entry_attempts']} attempts)"
+                        log.error("[%s] %s", key, entry["error"])
+                        continue
+                    if not self._resolve_contract(entry):
+                        continue
+                self._place_entry_order(entry)
+                if entry.get("status") == "OPEN":
+                    report["entered"].append(key)
 
-        # 2) Exits: the framework closed the position, or EOD square-off
+        # 2) Exits: the framework closed the position, or EOD square-off,
+        # or the position vanished from the framework state for too long
+        # (phantom retire - only sells when the broker actually has it).
         for key, entry in list(self.state.get("positions", {}).items()):
             if entry.get("status") != "OPEN":
                 continue
             if key in open_keys:
+                entry["_missing_ticks"] = 0
                 continue
             closed = closed_map.get(key)
             if closed is not None:
@@ -237,8 +315,16 @@ class LiveOrderBridge:
             elif self._eod_reached():
                 if self._exit(key, entry, reason="eod_square_off", closed=None):
                     report["exited"].append(key)
-            # else: gone from open but not closed yet (file mid-rewrite):
-            # keep the position, do nothing.
+            else:
+                missing = int(entry.get("_missing_ticks", 0)) + 1
+                entry["_missing_ticks"] = missing
+                if missing >= max(1, int(self.cfg.phantom_exit_ticks)):
+                    log.warning(
+                        "[%s] missing from framework state for %s tick(s) - retiring",
+                        key, missing,
+                    )
+                    if self._exit(key, entry, reason="missing_from_framework", closed=None):
+                        report["exited"].append(key)
 
         self._save_state()
         return report
@@ -291,12 +377,17 @@ class LiveOrderBridge:
             entry["status"] = "RETRY"
             return False
 
-        distance = abs(entry["strike"] - entry_price)
+        target = itm_target(
+            _as_float(entry.get("entry_price")),
+            entry.get("option_type") or "CE",
+            self.cfg.strike_offset,
+        )
+        distance = abs(entry["strike"] - target)
         if distance > self.cfg.strike_tolerance:
             log.warning(
-                "[%s] strike %s is %.1f pts from entry_price %s "
+                "[%s] strike %s is %.1f pts from ITM target %.1f "
                 "(tolerance %.1f) - using nearest strike anyway",
-                key, entry["strike"], distance, entry_price, self.cfg.strike_tolerance,
+                key, entry["strike"], distance, target, self.cfg.strike_tolerance,
             )
         self._place_entry_order(entry)
         if entry.get("status") == "OPEN":
@@ -319,6 +410,7 @@ class LiveOrderBridge:
                 expiry, entry.get("option_type", "CE"),
                 _as_float(entry.get("entry_price")),
                 tolerance=self.cfg.strike_tolerance,
+                strike_offset=self.cfg.strike_offset,
             )
         except Exception as exc:
             entry["error"] = f"contract resolution failed: {exc}"
@@ -516,8 +608,9 @@ class LiveOrderBridge:
     def run(self) -> None:
         log.info(
             "Live order bridge | symbol=%s | expiry=%s | dry_run=%s | "
-            "source=%s", self.cfg.option_symbol, self.cfg.option_expiry,
-            self.cfg.dry_run,
+            "strike_offset=%s | source=%s", self.cfg.option_symbol,
+            self.cfg.option_expiry, self.cfg.dry_run,
+            self.cfg.strike_offset,
             self.cfg.execution_state_path or self.cfg.exports_dir,
         )
         if self.cfg.dry_run:
@@ -566,7 +659,7 @@ class LiveOrderBridge:
                 *watch_dirs,
                 recursive=True,
                 debounce=max(0, int(self.cfg.watch_debounce_ms)),
-                step=500,
+                step=200,
                 yield_on_timeout=False,
             ):
                 if any(self._is_relevant(path, target_name) for _, path in changes):
