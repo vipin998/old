@@ -20,7 +20,7 @@ from src.services.session_manager import (
 )
 from src.stability_engine import StabilityEngineMixin, PF_CAP
 from src.ui import InputHandler
-from src.ui.input_handler import RR_PRESETS
+from src.ui.input_handler import RR_PRESETS, apply_preset_feature_overrides
 
 
 def _time_until_close(dt=None) -> float:
@@ -327,6 +327,7 @@ class Application(StabilityEngineMixin):
                 atr_tp_mult=float(p_tp),
                 risk_reward_ratio=float(p_rr),
                 high_winrate_mode=bool(p_high_wr))
+            cfg = apply_preset_feature_overrides(cfg, key, live=live_mode)
 
             preset_result = validate_config(cfg)
             if preset_result.has_errors:
@@ -574,19 +575,19 @@ class Application(StabilityEngineMixin):
         """Scan all preset_comparison CSVs and return the best winner dict."""
         import glob
         best_winner = None
-        best_key = -float('inf')  # just total_pnl
+        best_key = -float('inf')  # total closed pnl
 
         for cf in sorted(glob.glob(os.path.join(base_dir, "preset_comparison_*.csv")), reverse=True):
             try:
                 df = pd.read_csv(cf, comment="#")
-                active = df[df["status"] == "ACTIVE"].copy()
+                active = df[df["status"].astype(str).str.upper() != "OFF"].copy()
                 if active.empty:
                     continue
-                # sort ACTIVE by total_pnl descending within this CSV
-                active["_total_pnl"] = pd.to_numeric(active["total_pnl"], errors="coerce").fillna(0.0)
+                pnl_col = "total_closed_pnl" if "total_closed_pnl" in active.columns else "total_pnl"
+                active["_total_pnl"] = pd.to_numeric(active[pnl_col], errors="coerce").fillna(float("-inf"))
                 active = active.sort_values("_total_pnl", ascending=False)
                 row = active.iloc[0]
-                pnl = float(row.get("total_pnl", 0))
+                pnl = float(row.get(pnl_col, 0))
                 if pnl > best_key:
                     best_key = pnl
                     best_winner = row.to_dict()
@@ -624,7 +625,8 @@ class Application(StabilityEngineMixin):
 
     def _write_backtest_execution_state(self, base_dir, day_date, config=None,
                                         winner=None, state_dir=None,
-                                        partial: bool = False):
+                                        partial: bool = False,
+                                        skip_day: bool = False):
         """Write execution_state_{date}.json for the best run under base_dir.
 
         ``winner`` may be passed explicitly (single-preset / live-feed runs);
@@ -632,6 +634,9 @@ class Application(StabilityEngineMixin):
         ``partial=True`` marks an EARLY write (stable-winner fast path): the
         bridge should react to exits in it but only enter positions from
         complete (final) writes.
+        ``skip_day=True`` records a no-trade session (winner had negative PnL
+        and replay_skip_negative_days is enabled): the state is written with
+        zero positions and realized_pnl=0 so the day is visible as skipped.
         """
         import json
 
@@ -650,6 +655,41 @@ class Application(StabilityEngineMixin):
             # Positions published as open earlier stay open until an explicit
             # close appears (the option bridge squares them at EOD).
             print(f"  [EXEC STATE] No winner -- keeping existing execution state")
+            return
+
+        if skip_day:
+            state = {
+                "executed_signals": [],
+                "open_positions": [],
+                "closed_positions": [],
+                "realized_pnl": 0.0,
+                "win_count": 0,
+                "loss_count": 0,
+                "order_count": 0,
+                "partial": bool(partial),
+                "skipped_day": True,
+                "skip_reason": "negative_winner_pnl",
+                "signal_info": {
+                    "smoothed_score": float(winner.get("smoothed_score", 0) or 0),
+                    "profit_factor": float(winner.get("profit_factor", 0) or 0),
+                    "total_pnl": float(winner.get("total_pnl", 0) or 0),
+                    "preset": str(winner.get("preset", "")),
+                    "label": str(winner.get("label", "")),
+                    "best_tf": str(winner.get("best_tf", "")),
+                },
+            }
+            try:
+                with open(state_path, "w", encoding="utf-8") as f:
+                    json.dump(state, f, indent=2)
+                print(
+                    f"  [EXEC STATE] No-trade day {iso_date}: winner preset "
+                    f"{state['signal_info']['preset']} "
+                    f"({state['signal_info']['label']}) pnl "
+                    f"{state['signal_info']['total_pnl']:.2f} < 0 -> "
+                    f"skipped, realized_pnl=0"
+                )
+            except Exception as e:
+                print(f"  [EXEC STATE] Error writing skip state: {e}")
             return
 
         export_dir = str(winner.get("export_dir", ""))
@@ -768,8 +808,16 @@ class Application(StabilityEngineMixin):
         # snapshot: positions published as open earlier stay open until an
         # explicit close shows up, so trades never vanish between scans when
         # the winner preset flips or the re-simulation changes.
+        #
+        # Replay runs are the exception: each replay session is a self-contained
+        # backtest. Carrying the previous run's positions forward would merge
+        # trades from different configs (and even different quantities/units)
+        # into one ledger, producing a meaningless mixed realized_pnl — the
+        # exact failure observed when comparing live vs replay ledgers. Replay
+        # therefore always writes a fresh ledger.
+        is_replay = bool(config is not None and getattr(config, "replay_enabled", False))
         prev = None
-        if os.path.isfile(state_path):
+        if not is_replay and os.path.isfile(state_path):
             try:
                 prev = json.load(open(state_path, encoding="utf-8"))
             except Exception:
@@ -1510,18 +1558,71 @@ class Application(StabilityEngineMixin):
                     try:
                         compare_df = pd.read_csv(comparisons[0], comment="#")
                         if not compare_df.empty:
+                            # Respect the stability engine's verdict loosely:
+                            # only presets the engine did not switch OFF are
+                            # executable, and among them pick the one with the
+                            # highest CLOSED PnL ("Try every preset and pick
+                            # best PnL"). Closed PnL is what actually gets
+                            # booked into realized_pnl, so a preset with big
+                            # open (unrealized) gains cannot displace a
+                            # better closed-PnL one. Fall back to the
+                            # score-ranked first row when every preset is OFF
+                            # (the negative-day skip guard then applies).
+                            if "status" in compare_df.columns:
+                                active_df = compare_df[
+                                    compare_df["status"].astype(str).str.upper() != "OFF"
+                                ]
+                                if not active_df.empty:
+                                    active_df = active_df.copy()
+                                    pnl_col = (
+                                        "total_closed_pnl"
+                                        if "total_closed_pnl" in active_df.columns
+                                        else "total_pnl"
+                                    )
+                                    active_df["_pnl_rank"] = pd.to_numeric(
+                                        active_df[pnl_col],
+                                        errors="coerce",
+                                    ).fillna(float("-inf"))
+                                    compare_df = active_df.sort_values(
+                                        "_pnl_rank", ascending=False
+                                    )
                             winner = compare_df.iloc[0]
-                            result.update({
-                                "preset": str(winner.get("preset", "ALL")),
-                                "timeframe": str(winner.get("best_tf", "")),
-                                "trades": int(winner.get("total_trades", 0) or 0),
-                                "pnl": float(winner.get("total_closed_pnl",
-                                                        winner.get("total_pnl", 0)) or 0.0),
-                            })
-                            self._write_backtest_execution_state(
-                                run_dir, state_date, config,
-                                winner=winner.to_dict(), state_dir=session_dir,
+                            winner_pnl = float(winner.get("total_closed_pnl",
+                                                         winner.get("total_pnl", 0)) or 0.0)
+                            skip_negative = bool(
+                                getattr(config, "replay_skip_negative_days", True)
                             )
+                            if (skip_negative
+                                    and bool(getattr(config, "replay_enabled", False))
+                                    and winner_pnl < 0):
+                                logger(
+                                    f"winner preset {winner.get('preset')} "
+                                    f"({winner.get('label')}) pnl {winner_pnl:.2f} "
+                                    f"< 0 -> no-trade session"
+                                )
+                                self._write_backtest_execution_state(
+                                    run_dir, state_date, config,
+                                    winner=winner.to_dict(), state_dir=session_dir,
+                                    skip_day=True,
+                                )
+                                result.update({
+                                    "preset": str(winner.get("preset", "ALL")),
+                                    "timeframe": str(winner.get("best_tf", "")),
+                                    "trades": 0,
+                                    "pnl": 0.0,
+                                })
+                            else:
+                                result.update({
+                                    "preset": str(winner.get("preset", "ALL")),
+                                    "timeframe": str(winner.get("best_tf", "")),
+                                    "trades": int(winner.get("total_trades", 0) or 0),
+                                    "pnl": float(winner.get("total_closed_pnl",
+                                                            winner.get("total_pnl", 0)) or 0.0),
+                                })
+                                self._write_backtest_execution_state(
+                                    run_dir, state_date, config,
+                                    winner=winner.to_dict(), state_dir=session_dir,
+                                )
                     except Exception:
                         pass
             else:
@@ -2700,6 +2801,27 @@ class Application(StabilityEngineMixin):
             return
 
         df.to_csv(path, index=False)
+
+    def _winner_passes_edge_gate(self, winner: dict) -> tuple:
+        """Edge gate: reject noise winners before they can trade.
+
+        A winner must clear a minimum profit factor and a minimum smoothed
+        stability score. Thresholds are tunable via LIVE_MIN_PROFIT_FACTOR and
+        LIVE_MIN_SMOOTHED_SCORE (0 disables each check). Returns
+        ``(passed, reason)``.
+        """
+        min_pf = float(os.getenv("LIVE_MIN_PROFIT_FACTOR", "1.05") or 1.05)
+        min_score = float(os.getenv("LIVE_MIN_SMOOTHED_SCORE", "50.0") or 50.0)
+
+        pf = float(winner.get("profit_factor", 0) or 0)
+        if pf < min_pf:
+            return False, f"edge_filter(profit_factor {pf:.2f} < {min_pf:.2f})"
+
+        score = float(winner.get("smoothed_score", 0) or 0)
+        if score < min_score:
+            return False, f"edge_filter(smoothed_score {score:.2f} < {min_score:.2f})"
+
+        return True, ""
 
     def _get_stable_winner(self, base_dir: str) -> dict | None:
         """Return the winner of the latest preset comparison and its

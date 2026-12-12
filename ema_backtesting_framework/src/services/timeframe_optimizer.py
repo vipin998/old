@@ -250,10 +250,26 @@ class TimeframeOptimizer:
             df = source_df.copy().sort_values("datetime")
             df["ema_fast"] = df["close"].ewm(span=fast, adjust=False).mean()
             df["ema_slow"] = df["close"].ewm(span=slow, adjust=False).mean()
-            df["_slope"] = np.degrees(np.arctan(df["ema_fast"].diff()))
-            df["_trend"] = 0
-            df.loc[df["_slope"] >= ms, "_trend"] = 1
-            df.loc[df["_slope"] <= -ms, "_trend"] = -1
+            slope_mode = str(getattr(config, "mtf_slope_mode", "degrees") or "degrees")
+            if slope_mode == "atr":
+                # Scale-independent slope: ema.diff() / ATR instead of raw
+                # arctan degrees (a 1-point move at a 25,000 index level is
+                # ~45 degrees, so degrees are meaningless across levels).
+                _tr1 = (df["high"] - df["low"]).abs()
+                _tr2 = (df["high"] - df["close"].shift(1)).abs()
+                _tr3 = (df["low"] - df["close"].shift(1)).abs()
+                _tr = pd.concat([_tr1, _tr2, _tr3], axis=1).max(axis=1)
+                _atr_anchor = _tr.ewm(alpha=1 / 14, adjust=False).mean().replace(0.0, np.nan)
+                df["_slope"] = df["ema_fast"].diff() / _atr_anchor
+                _slope_min = float(getattr(config, "mtf_slope_atr_min", 0.10) or 0.10)
+                df["_trend"] = 0
+                df.loc[df["_slope"] >= _slope_min, "_trend"] = 1
+                df.loc[df["_slope"] <= -_slope_min, "_trend"] = -1
+            else:
+                df["_slope"] = np.degrees(np.arctan(df["ema_fast"].diff()))
+                df["_trend"] = 0
+                df.loc[df["_slope"] >= ms, "_trend"] = 1
+                df.loc[df["_slope"] <= -ms, "_trend"] = -1
             n_up = int((df["_trend"] == 1).sum())
             n_down = int((df["_trend"] == -1).sum())
             n_total = n_up + n_down + int((df["_trend"] == 0).sum())
@@ -262,13 +278,24 @@ class TimeframeOptimizer:
                   f"(strength={proportion:.0%})")
             result = df[["datetime", "_trend", "_slope"]].rename(
                 columns={"_trend": "htf_trend", "_slope": "htf_slope"})
-            result["htf_strength"] = proportion
+            strength_mode = str(getattr(config, "mtf_strength_mode", "global") or "global")
+            if strength_mode == "rolling":
+                # Rolling strength: proportion of the dominant direction over a
+                # recent window (default 12 bars) instead of the whole range.
+                _lb = max(1, int(getattr(config, "mtf_strength_lookback_bars", 12) or 12))
+                _up_roll = (result["htf_trend"] == 1).rolling(_lb, min_periods=1).mean()
+                _dn_roll = (result["htf_trend"] == -1).rolling(_lb, min_periods=1).mean()
+                result["htf_strength"] = pd.concat([_up_roll, _dn_roll], axis=1).max(axis=1)
+            else:
+                result["htf_strength"] = proportion
             return result
 
         # Daily / multi-day trend from 1d bars (last 5 days)
         htf_daily = _compute_trend(frames.get("1d"), "1d (5-day)")
 
-        # Intraday 15m / 1h trends
+        # Intraday 5m / 15m / 1h trends (5m exists so preset 32's 5m primary
+        # anchor for 1m-class entries can flip earlier than the legacy 15m).
+        htf_5m = _compute_trend(frames.get("5min"), "5m")
         htf_15m = _compute_trend(frames.get("15min"), "15m")
         htf_1h  = _compute_trend(frames.get("1h"), "1h")
 
@@ -322,6 +349,26 @@ class TimeframeOptimizer:
             "1h": htf_today,
             "4h": htf_daily, "1d": htf_daily,
         }
+
+        # Configurable MTF anchors for 1m-class entries. Preset 32 uses
+        # 5min primary / 15min secondary so the veto can flip much earlier
+        # than the legacy 15m/1h pair. Defaults preserve legacy behaviour.
+        _anchor_map = {
+            "5min": htf_5m, "15min": htf_15m, "1h": htf_1h, "1d": htf_daily,
+        }
+        _prim_1m = _anchor_map.get(
+            str(getattr(config, "mtf_anchor_1m_primary", "15min") or "15min")
+        )
+        if _prim_1m is None:
+            _prim_1m = htf_15m
+        _sec_1m = _anchor_map.get(
+            str(getattr(config, "mtf_anchor_1m_secondary", "1h") or "1h")
+        )
+        if _sec_1m is None:
+            _sec_1m = htf_1h
+        for _tf_k in ("1min", "2min", "3min", "5min", "10min"):
+            htf_by_target[_tf_k] = _prim_1m
+            htf_secondary[_tf_k] = _sec_1m
 
         # Per-timeframe preset suitability: sub-10min TFs need wide TP/SL ratio
         #   to overcome noise. High-WR / tight-TP presets get skipped on these TFs.

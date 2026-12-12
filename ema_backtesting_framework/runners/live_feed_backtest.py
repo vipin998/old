@@ -8,6 +8,7 @@ DHAN_*) are honoured.
 import argparse
 import os
 import sys
+from dataclasses import replace
 from datetime import datetime, timedelta
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
@@ -15,7 +16,14 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 from src.application import Application
 from src.models import BacktestConfig, TimeFrame
 from src.services.json_loader import ConfigError, load_json_file
-from src.ui.input_handler import RR_PRESETS
+from src.ui.input_handler import RR_PRESETS, apply_preset_feature_overrides
+
+
+def _env_bool(name):
+    raw = os.getenv(name, "")
+    if raw is None or not str(raw).strip():
+        return False
+    return str(raw).strip().lower() in ("1", "true", "yes", "on")
 
 
 def _parse_timeframes(raw):
@@ -204,6 +212,10 @@ def main():
         ))
 
     replay_date = None
+    _replay_env_keys = ("REPLAY_ENABLED", "REPLAY_DATE", "REPLAY_SPEED",
+                        "REPLAY_MODE", "REPLAY_START_TIME", "REPLAY_END_TIME",
+                        "REPLAY_TICKS_PATH", "REPLAY_SKIP_RECONCILE")
+    _env_backup = {k: os.environ.get(k) for k in _replay_env_keys}
     if args.replay_date:
         replay_date = datetime.fromisoformat(args.replay_date).date()
         os.environ["REPLAY_ENABLED"] = "true"
@@ -272,6 +284,22 @@ def main():
         **target_config,
         **trailing_config,
     )
+    # The live envelope (regime detection, chop veto, direction lock, faster
+    # anchors) applies to the live pipeline — except in legacy emulation mode,
+    # which must reproduce the original session exactly.
+    if not bool(config.legacy_entry_mode):
+        config = apply_preset_feature_overrides(config, preset_key, live=config.live_mode)
+        # Global ride-the-trend switch: RIDE_TREND_MODE=1 makes every preset
+        # ride entries with ATR trailing instead of booking fixed targets.
+        if _env_bool("RIDE_TREND_MODE"):
+            config = replace(
+                config,
+                ride_trend_mode=True,
+                atr_trail_all_engines=True,
+                atr_trail_mult_default=1.5,
+                atr_breakeven_mult_default=1.0,
+                sl_buffer_mult=0.1,
+            )
     print(
         f"[LIVE-FEED] setup | preset={preset_key} {label} | side={side} "
         f"| timeframes={args.timeframes} | trigger={args.trigger_tf} "
@@ -288,7 +316,17 @@ def main():
         f"| min_slope={args.min_slope} "
         f"| lock={args.max_same_direction_losses}@{args.direction_lock_minutes}m"
     )
-    Application().run_live_feed_backtest(config)
+    try:
+        Application().run_live_feed_backtest(config)
+    finally:
+        # Never leak the replay env into the parent process (the runner is
+        # also invoked programmatically; leaked REPLAY_* vars would corrupt
+        # any subsequent non-replay run in the same process).
+        for _k, _v in _env_backup.items():
+            if _v is None:
+                os.environ.pop(_k, None)
+            else:
+                os.environ[_k] = _v
 
 
 if __name__ == "__main__":

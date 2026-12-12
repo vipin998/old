@@ -1,6 +1,7 @@
 """Integration smoke tests for historical replay mode."""
 
 import glob
+import json
 import os
 import sys
 from datetime import date
@@ -334,3 +335,86 @@ def test_feed_replay_uses_single_plan_when_configured(tmp_path, monkeypatch):
     )
 
     assert called["plan"] == "single"
+
+
+def _write_execution_state(app, tmp_path, replay):
+    """Write an execution-state file through the application and return it."""
+    from dataclasses import replace
+
+    export = tmp_path / "export"
+    export.mkdir()
+    tdf = pd.DataFrame([{
+        "trade_type": "BUY",
+        "entry_price": 100.0,
+        "quantity": 1,
+        "entry_time": "2026-11-13 10:00:00+05:30",
+        "exit_time": "2026-11-13 10:05:00+05:30",
+        "exit_price": 101.0,
+        "pnl": 1.0,
+        "pattern": "Breakout",
+        "reason": "Target",
+    }])
+    tdf.to_csv(export / "trades_1min.csv", index=False)
+
+    winner = {
+        "export_dir": str(export), "best_tf": "1min", "preset": "9",
+        "label": "Asymmetric R:R 1:3", "smoothed_score": 50.0,
+        "profit_factor": 1.5, "total_pnl": 1.0,
+    }
+    cfg = _config()
+    if not replay:
+        cfg = replace(cfg, replay_enabled=False)
+    app._write_backtest_execution_state(
+        str(tmp_path), date(2026, 11, 13), config=cfg, winner=winner)
+    with open(tmp_path / "execution_state_2026-11-13.json", encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def test_replay_execution_state_is_a_fresh_ledger(tmp_path):
+    """Replay runs are self-contained backtests: the ledger must not carry
+    forward trades from a previous run (different config/quantity/units)."""
+    old = {
+        "executed_signals": [],
+        "open_positions": [],
+        "closed_positions": [
+            {"direction": "SELL", "quantity": 1, "entry_price": 99.0,
+             "entry_time": "2026-11-13 09:45:00+05:30", "exit_price": 98.0,
+             "exit_time": "2026-11-13 09:50:00+05:30",
+             "pattern": "Old Trade", "label": "old", "best_tf": "1min",
+             "exit_reason": "Stop loss", "realized_pnl": 1.0},
+        ],
+        "realized_pnl": 1.0, "win_count": 1, "loss_count": 0,
+        "order_count": 1, "signal_info": {},
+    }
+    (tmp_path / "execution_state_2026-11-13.json").write_text(
+        json.dumps(old), encoding="utf-8")
+
+    new = _write_execution_state(Application(), tmp_path, replay=True)
+
+    assert len(new["closed_positions"]) == 1
+    assert new["closed_positions"][0]["pattern"] == "Breakout"
+    assert new["realized_pnl"] == 1.0
+
+
+def test_live_execution_state_carries_forward_closed(tmp_path):
+    """Live ledger keeps previous positions until explicitly closed."""
+    old = {
+        "executed_signals": [],
+        "open_positions": [],
+        "closed_positions": [
+            {"direction": "SELL", "quantity": 1, "entry_price": 99.0,
+             "entry_time": "2026-11-13 09:45:00+05:30", "exit_price": 98.0,
+             "exit_time": "2026-11-13 09:50:00+05:30",
+             "pattern": "Old Trade", "label": "old", "best_tf": "1min",
+             "exit_reason": "Stop loss", "realized_pnl": 1.0},
+        ],
+        "realized_pnl": 1.0, "win_count": 1, "loss_count": 0,
+        "order_count": 1, "signal_info": {},
+    }
+    (tmp_path / "execution_state_2026-11-13.json").write_text(
+        json.dumps(old), encoding="utf-8")
+
+    new = _write_execution_state(Application(), tmp_path, replay=False)
+
+    assert len(new["closed_positions"]) == 2
+    assert new["realized_pnl"] == 2.0

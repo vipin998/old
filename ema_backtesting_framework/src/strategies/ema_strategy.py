@@ -404,14 +404,58 @@ class EMAStrategy:
             _rallied = (df["high"] >= df["ema_fast"] - df["atr"] * _pb_dist) & _was_below
             _dropped = df["close"] < df["ema_fast"]
             _entry_pshort = down & _rallied & _dropped
+            # Pullbacks only work inside an ESTABLISHED trend: require the fast
+            # EMA slope to have pointed in the trade direction for the last N
+            # bars. Without this, pullback entries fire at the very start of a
+            # tentative move (or inside a range) and get stopped out by noise.
+            if bool(getattr(config, "pullback_require_established_trend", False)):
+                _pb_n = max(1, int(getattr(config, "pullback_min_trend_bars", 3) or 3))
+                _est_up = (
+                    (df["ema_fast_slope_deg"] > 0)
+                    .rolling(_pb_n, min_periods=_pb_n).sum() >= _pb_n
+                )
+                _est_dn = (
+                    (df["ema_fast_slope_deg"] < 0)
+                    .rolling(_pb_n, min_periods=_pb_n).sum() >= _pb_n
+                )
+                _entry_plong = _entry_plong & _est_up
+                _entry_pshort = _entry_pshort & _est_dn
             long_entry = long_entry | _entry_plong
             short_entry = short_entry | _entry_pshort
 
         # 3. Breakout Entry — price breaks recent swing high/low in trend direction
         if bool(getattr(config, "allow_breakout_entry", False)):
-            _bb_lk = int(getattr(config, "breakout_lookback_bars", 5) or 5)
-            _r_high = df["high"].rolling(_bb_lk, min_periods=_bb_lk).max().shift(1)
-            _r_low = df["low"].rolling(_bb_lk, min_periods=_bb_lk).min().shift(1)
+            if bool(getattr(config, "breakout_use_fractal_levels", False)):
+                # Structural breakout: break the most recent CONFIRMED fractal
+                # swing high/low (Williams fractal, k bars each side). A
+                # fractal at bar j is only known k bars later, so at bar i the
+                # level is the last fractal confirmed at j <= i - k. No future
+                # data is used and the lag matches what live trading sees.
+                # Strict pivots (no ties): high[i] must exceed the k bars on
+                # each side, otherwise a flat range marks every bar a pivot.
+                _k = max(1, int(getattr(config, "breakout_fractal_lookback", 2) or 2))
+                _prev_hi = df["high"].rolling(_k, min_periods=_k).max().shift(1)
+                # max of high[i+1 .. i+k], computed without a negative shift:
+                # reverse, rolling-max, shift forward, reverse back.
+                _next_hi = (
+                    df["high"].iloc[::-1]
+                    .rolling(_k, min_periods=_k).max()
+                    .shift(1).iloc[::-1]
+                )
+                _sw_high = (df["high"] > _prev_hi) & (df["high"] > _next_hi)
+                _prev_lo = df["low"].rolling(_k, min_periods=_k).min().shift(1)
+                _next_lo = (
+                    df["low"].iloc[::-1]
+                    .rolling(_k, min_periods=_k).min()
+                    .shift(1).iloc[::-1]
+                )
+                _sw_low = (df["low"] < _prev_lo) & (df["low"] < _next_lo)
+                _r_high = df["high"].where(_sw_high.shift(_k).fillna(False)).ffill()
+                _r_low = df["low"].where(_sw_low.shift(_k).fillna(False)).ffill()
+            else:
+                _bb_lk = int(getattr(config, "breakout_lookback_bars", 5) or 5)
+                _r_high = df["high"].rolling(_bb_lk, min_periods=_bb_lk).max().shift(1)
+                _r_low = df["low"].rolling(_bb_lk, min_periods=_bb_lk).min().shift(1)
             _entry_blong = up & (df["high"] > _r_high) & (df["close"] > df["open"])
             _entry_bshort = down & (df["low"] < _r_low) & (df["close"] < df["open"])
             long_entry = long_entry | _entry_blong
@@ -475,6 +519,181 @@ class EMAStrategy:
             long_entry = long_entry | _entry_slong
             short_entry = short_entry | _entry_sshort
 
+        # === REGIME DETECTION / TREND ENGINE (preset 32 "Trend Ignition") ===
+        _regime_on = bool(getattr(config, "regime_detection_enabled", False))
+        # Trend-entry masks are defined even when the regime engine is off so
+        # the labelling and SL/TP sections below can reference them always.
+        _trend_long = pd.Series(False, index=df.index)
+        _trend_short = pd.Series(False, index=df.index)
+        _trend_kind = pd.Series("", index=df.index, dtype=object)
+
+        if _regime_on:
+            from .regime_detector import compute_regime_features
+
+            df = compute_regime_features(df, config).reset_index(drop=True)
+            # Re-align the local entry masks with the (possibly re-indexed) df.
+            for _mask_name in ("long_entry", "short_entry",
+                               "_entry_xlong", "_entry_xshort",
+                               "_entry_plong", "_entry_pshort",
+                               "_entry_blong", "_entry_bshort",
+                               "_entry_slong", "_entry_sshort"):
+                _m = locals()[_mask_name]
+                _m.index = df.index
+
+            _regime_valid = df["regime_valid"].fillna(False).astype(bool)
+            _regime_dir = pd.to_numeric(
+                df["regime_dir"], errors="coerce").fillna(0).astype(int)
+            _regime_name = df["regime"].fillna("").astype(str)
+
+            # ---- Router: block counter-regime scalp entries ----
+            if bool(getattr(config, "regime_router_enabled", True)):
+                long_entry = long_entry & ~(_regime_valid & (_regime_dir == -1))
+                short_entry = short_entry & ~(_regime_valid & (_regime_dir == 1))
+
+            # ---- Valid-entry gate: no entries until the regime has warmed up ----
+            if bool(getattr(config, "regime_require_valid_entry", False)):
+                long_entry = long_entry & _regime_valid
+                short_entry = short_entry & _regime_valid
+
+            # ---- Chop veto: entry-timeframe ADX/gap chop check ----
+            if bool(getattr(config, "chop_veto_enabled", True)):
+                if bool(getattr(config, "regime_use_execution_chop", True)):
+                    _chop_adx = pd.to_numeric(df["exec_adx"], errors="coerce")
+                    _chop_gap = pd.to_numeric(
+                        df["exec_gap_atr"], errors="coerce").abs()
+                    _chop_adx_max = float(
+                        getattr(config, "regime_exec_adx_chop_max", 20.0) or 20.0)
+                    _chop_gap_max = float(
+                        getattr(config, "regime_exec_gap_atr_chop", 0.30) or 0.30)
+                else:
+                    _chop_adx = pd.to_numeric(df["regime_adx"], errors="coerce")
+                    _chop_gap = pd.to_numeric(
+                        df["regime_gap_atr"], errors="coerce").abs()
+                    _chop_adx_max = float(
+                        getattr(config, "regime_adx_chop_max", 18.0) or 18.0)
+                    _chop_gap_max = float(
+                        getattr(config, "regime_gap_atr_chop", 0.15) or 0.15)
+                _chop = (
+                    _regime_valid
+                    & (_chop_adx < _chop_adx_max)
+                    & (_chop_gap < _chop_gap_max)
+                ).fillna(False)
+                long_entry = long_entry & ~_chop
+                short_entry = short_entry & ~_chop
+
+            # ---- Scalp-only-in-range: trend regimes only trade the trend engine ----
+            if bool(getattr(config, "regime_scalp_only_in_range", False)):
+                _scalp_ok = (~_regime_valid) | (_regime_name == "RANGE")
+                long_entry = long_entry & _scalp_ok
+                short_entry = short_entry & _scalp_ok
+
+            # ---- Lunch block: no RANGE scalps during the midday chop window ----
+            if bool(getattr(config, "regime_lunch_block_enabled", True)):
+                _lb_start = pd.Timestamp(
+                    str(getattr(config, "chop_block_start", "11:45") or "11:45")
+                ).time()
+                _lb_end = pd.Timestamp(
+                    str(getattr(config, "chop_block_end", "13:15") or "13:15")
+                ).time()
+                _t = pd.to_datetime(df["datetime"]).dt.time
+                _lunch_block = (
+                    (_t >= _lb_start) & (_t < _lb_end)
+                    & _regime_valid & (_regime_name == "RANGE")
+                )
+                long_entry = long_entry & ~_lunch_block
+                short_entry = short_entry & ~_lunch_block
+
+            # === TREND ENGINE ENTRIES (exempt from the vetoes above) ===
+            if bool(getattr(config, "trend_engine_enabled", True)):
+                _atr_safe = df["atr"].replace(0, np.nan)
+                _allow_l = bool(getattr(config, "allow_long", True))
+                _allow_s = bool(config.allow_short)
+                _up_regime = _regime_valid & (_regime_dir == 1)
+                _dn_regime = _regime_valid & (_regime_dir == -1)
+                _prev_close = df["close"].shift(1)
+                _prev_dir = _regime_dir.shift(1).fillna(0).astype(int)
+
+                _t_long = pd.Series(False, index=df.index)
+                _t_short = pd.Series(False, index=df.index)
+                _kind = pd.Series("", index=df.index, dtype=object)
+
+                # 1. Trend ignition: first close through the opening range.
+                if bool(getattr(config, "trend_ignition_entry", True)):
+                    _ign_l = (_up_regime
+                              & (_prev_close <= df["orb_high"])
+                              & (df["close"] > df["orb_high"]))
+                    _ign_s = (_dn_regime
+                              & (_prev_close >= df["orb_low"])
+                              & (df["close"] < df["orb_low"]))
+                    _t_long = _t_long | _ign_l
+                    _t_short = _t_short | _ign_s
+                    _kind = _kind.where(~_ign_l, "Trend Ignition")
+                    _kind = _kind.where(~_ign_s, "Trend Ignition")
+
+                # 2. Anchored-mean (session VWAP proxy) break.
+                if bool(getattr(config, "trend_vwap_break_entry", True)):
+                    _vw_l = (_up_regime
+                             & (_prev_close <= df["session_mean"])
+                             & (df["close"] > df["session_mean"]))
+                    _vw_s = (_dn_regime
+                             & (_prev_close >= df["session_mean"])
+                             & (df["close"] < df["session_mean"]))
+                    _t_long = _t_long | _vw_l
+                    _t_short = _t_short | _vw_s
+                    _kind = _kind.where(~_vw_l, "Trend VWAP Break")
+                    _kind = _kind.where(~_vw_s, "Trend VWAP Break")
+
+                # 3. Pullback to the regime slow EMA + continuation close.
+                if bool(getattr(config, "trend_pullback_entry", True)):
+                    _pb_atr = float(
+                        getattr(config, "trend_pullback_atr", 0.25) or 0.25)
+                    _pb_l = (
+                        _up_regime
+                        & (_prev_close < df["regime_ema_slow"])
+                        & (df["low"] <= df["regime_ema_slow"] + _atr_safe * _pb_atr)
+                        & (df["close"] > df["regime_ema_slow"])
+                    )
+                    _pb_s = (
+                        _dn_regime
+                        & (_prev_close > df["regime_ema_slow"])
+                        & (df["high"] >= df["regime_ema_slow"] - _atr_safe * _pb_atr)
+                        & (df["close"] < df["regime_ema_slow"])
+                    )
+                    _t_long = _t_long | _pb_l
+                    _t_short = _t_short | _pb_s
+                    _kind = _kind.where(~_pb_l, "Trend Pullback")
+                    _kind = _kind.where(~_pb_s, "Trend Pullback")
+
+                # 4. Resumption: reclaim of the regime fast EMA after a bounce.
+                if bool(getattr(config, "trend_resumption_entry", True)):
+                    _res_l = (_up_regime
+                              & (_prev_close < df["regime_ema_fast"])
+                              & (df["close"] > df["regime_ema_fast"]))
+                    _res_s = (_dn_regime
+                              & (_prev_close > df["regime_ema_fast"])
+                              & (df["close"] < df["regime_ema_fast"]))
+                    _t_long = _t_long | _res_l
+                    _t_short = _t_short | _res_s
+                    _kind = _kind.where(~_res_l, "Trend Resumption")
+                    _kind = _kind.where(~_res_s, "Trend Resumption")
+
+                # 5. Regime flip: first bar of the new regime with price on the
+                #    correct side of the session mean. This catches the move at
+                #    the flip instead of waiting for the slow MTF anchors.
+                if bool(getattr(config, "trend_regime_flip_entry", True)):
+                    _flip_l = (_up_regime & (_prev_dir != 1)
+                               & (df["close"] > df["session_mean"]))
+                    _flip_s = (_dn_regime & (_prev_dir != -1)
+                               & (df["close"] < df["session_mean"]))
+                    _t_long = _t_long | _flip_l
+                    _t_short = _t_short | _flip_s
+                    _kind = _kind.where(~_flip_l, "Regime Flip")
+                    _kind = _kind.where(~_flip_s, "Regime Flip")
+
+                _trend_long = (_t_long & _allow_l).fillna(False)
+                _trend_short = (_t_short & _allow_s).fillna(False)
+                _trend_kind = _kind
+
         # Volume confirmation: require entry bar volume > SMA × multiplier
         vol_filter = getattr(config, "volume_filter", {})
         if vol_filter and vol_filter.get("enabled", False) and "volume" in df.columns:
@@ -511,9 +730,15 @@ class EMAStrategy:
             short_entry = short_entry & _range_ok
 
         # Final direction gate: no entry path (base, crossover, pullback,
-        # breakout, pattern-free) may bypass the configured side.
+        # breakout, pattern-free, trend engine) may bypass the configured side.
         long_entry = long_entry & bool(getattr(config, "allow_long", True))
         short_entry = short_entry & bool(getattr(config, "allow_short", True))
+
+        # Trend-engine entries join the entry masks AFTER the direction gate.
+        # They were already gated inside the regime section; this OR keeps the
+        # single long_entry/short_entry pipeline for the rest of the method.
+        long_entry = long_entry | _trend_long
+        short_entry = short_entry | _trend_short
 
         df["signal"] = 0
         df["entry_price"] = np.nan
@@ -522,6 +747,7 @@ class EMAStrategy:
         df["target"] = np.nan
         df["pattern"] = ""
         df["signal_reason"] = ""
+        df["entry_engine"] = ""
 
         # Multiple take-profit support
         multi_tp = getattr(config, "multiple_take_profit", {})
@@ -567,6 +793,16 @@ class EMAStrategy:
         if _entry_sshort.any():
             df.loc[_entry_sshort & _no_candle_short, "pattern"] = "Strong Trend"
 
+        # Default engine label: every entry so far is a scalp-type entry.
+        df.loc[df["signal"] != 0, "entry_engine"] = "scalp"
+
+        # Trend-engine entries: label with their specific entry type and mark
+        # the engine so the backtester applies trend trailing / regime exits.
+        if _trend_long.any() or _trend_short.any():
+            _trend_rows = (df["signal"] != 0) & (_trend_long | _trend_short)
+            df.loc[_trend_rows, "pattern"] = _trend_kind[_trend_rows]
+            df.loc[_trend_rows, "entry_engine"] = "trend"
+
         # Explicit pattern blocklist. Applied after every entry method has been
         # labelled, so it can suppress candle patterns and alternative entries
         # alike. Direction masks must also be cleared to stop the SL/TP block
@@ -591,6 +827,7 @@ class EMAStrategy:
                 df.loc[_blocked_mask, "target"] = np.nan
                 df.loc[_blocked_mask, "pattern"] = ""
                 df.loc[_blocked_mask, "signal_reason"] = ""
+                df.loc[_blocked_mask, "entry_engine"] = ""
 
         # Skip trading during first ~15 min of the session (9:15-9:30)
         # to avoid opening-bell noise and erratic price action.
@@ -605,6 +842,7 @@ class EMAStrategy:
                 df.loc[_early, "target"] = np.nan
                 df.loc[_early, "pattern"] = ""
                 df.loc[_early, "signal_reason"] = ""
+                df.loc[_early, "entry_engine"] = ""
 
         # Signal cooldown: blank out signals that fire too soon after a
         # previous signal in the same direction.
@@ -634,6 +872,7 @@ class EMAStrategy:
                     df.loc[idx, "target"] = np.nan
                     df.loc[idx, "pattern"] = ""
                     df.loc[idx, "signal_reason"] = ""
+                    df.loc[idx, "entry_engine"] = ""
                 else:
                     last_idx[sig_dir] = idx
 
@@ -710,6 +949,28 @@ class EMAStrategy:
                         df.loc[_tgt_nan, "target"] = _ep * (1 - fallback_sl_pct * 2)
                     print(f"  [TP-GUARD] {int(_tgt_nan.sum())} signal(s) with NaN target "
                           f"— applied {fallback_sl_pct*200:.1f}% fallback target")
+
+        # Trend-engine SL/TP: wider stop and far target. When ATR trailing is
+        # enabled (trend_atr_trail_enabled), the trail — not the target — is
+        # what actually locks in the profit.
+        if _regime_on and (_trend_long.any() or _trend_short.any()):
+            _tsl = float(getattr(config, "trend_sl_atr_mult", 1.3) or 1.3)
+            _ttp = float(getattr(config, "trend_tp_atr_mult", 4.0) or 4.0)
+            _sig_rows = df["signal"] != 0
+            _t_long_rows = _sig_rows & _trend_long
+            _t_short_rows = _sig_rows & _trend_short
+            _atr_val = df["atr"]
+            _ep = df["entry_price"]
+            if _t_long_rows.any():
+                df.loc[_t_long_rows, "stop_loss"] = (
+                    _ep[_t_long_rows] - _atr_val[_t_long_rows] * _tsl)
+                df.loc[_t_long_rows, "target"] = (
+                    _ep[_t_long_rows] + _atr_val[_t_long_rows] * _ttp)
+            if _t_short_rows.any():
+                df.loc[_t_short_rows, "stop_loss"] = (
+                    _ep[_t_short_rows] + _atr_val[_t_short_rows] * _tsl)
+                df.loc[_t_short_rows, "target"] = (
+                    _ep[_t_short_rows] - _atr_val[_t_short_rows] * _ttp)
 
         # Apply max stop loss constraint per timeframe
         max_sl_per_tf = getattr(config, "max_stop_loss_per_timeframe", {})
@@ -957,6 +1218,7 @@ class EMAStrategy:
                 df.loc[warmup_mask, "target"] = np.nan
                 df.loc[warmup_mask, "pattern"] = ""
                 df.loc[warmup_mask, "signal_reason"] = ""
+                df.loc[warmup_mask, "entry_engine"] = ""
                 for col in df.columns:
                     if col.startswith("target_level_"):
                         df.loc[warmup_mask, col] = np.nan
@@ -975,6 +1237,7 @@ class EMAStrategy:
                 df.loc[forming_mask, "target"] = np.nan
                 df.loc[forming_mask, "pattern"] = ""
                 df.loc[forming_mask, "signal_reason"] = ""
+                df.loc[forming_mask, "entry_engine"] = ""
                 for col in df.columns:
                     if col.startswith("target_level_"):
                         df.loc[forming_mask, col] = np.nan
@@ -995,6 +1258,7 @@ class EMAStrategy:
                 df.loc[partial_mask, "target"] = np.nan
                 df.loc[partial_mask, "pattern"] = ""
                 df.loc[partial_mask, "signal_reason"] = ""
+                df.loc[partial_mask, "entry_engine"] = ""
                 for col in df.columns:
                     if col.startswith("target_level_"):
                         df.loc[partial_mask, col] = np.nan

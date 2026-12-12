@@ -3,6 +3,7 @@ import os
 from datetime import datetime, timedelta
 
 import numpy as np
+import pandas as pd
 
 from src.models import Trade, TradeType
 from .column_registry import validate_no_column_collisions
@@ -412,6 +413,28 @@ class BacktestService:
     # helpers
     # ------------------------------------------------------------------
     @staticmethod
+    def _atr_trail_settings(config, engine="scalp"):
+        """ATR trailing settings for an entry engine.
+
+        "trend" entries use the trend-engine settings; every other entry
+        ("scalp") uses the shared defaults, active only when
+        ``atr_trail_all_engines`` is enabled. Returns (enabled, trail_mult,
+        breakeven_mult).
+        """
+        if str(engine) == "trend":
+            return (
+                bool(getattr(config, "trend_atr_trail_enabled", True)),
+                float(getattr(config, "trend_trail_atr_mult", 1.3) or 1.3),
+                float(getattr(config, "trend_breakeven_atr", 1.0) or 1.0),
+            )
+        return (
+            bool(getattr(config, "atr_trail_all_engines", False))
+            or bool(getattr(config, "ride_trend_mode", False)),
+            float(getattr(config, "atr_trail_mult_default", 1.5) or 1.5),
+            float(getattr(config, "atr_breakeven_mult_default", 1.0) or 1.0),
+        )
+
+    @staticmethod
     def _apply_trade_extras(trade, config):
         """Wire up trailing target, trailing stop, breakeven, partial exits."""
         # -- trailing target (profit-taking trail) --
@@ -480,6 +503,76 @@ class BacktestService:
                     buffer = target_dist * buffer_pct if buffer_pct else 0
                     trade.breakeven_stop_price = trade.entry_price - buffer
                     trade.breakeven_triggered = True
+
+        # -- ATR trailing (engine-aware) --
+        # Trend-engine trades trail by ATR distance from the best price;
+        # scalp trades only when atr_trail_all_engines is enabled.
+        engine = getattr(trade, "entry_engine", "") or "scalp"
+        enabled, mult, be_mult = BacktestService._atr_trail_settings(config, engine)
+        trade.atr_trail_enabled = bool(enabled)
+        trade.atr_trail_mult = float(mult or 0.0)
+        trade.atr_breakeven_mult = float(be_mult or 0.0)
+
+    @staticmethod
+    def _check_atr_trail(trade, low, high, now, atr, tol=0.05):
+        """ATR-based trailing stop + ATR breakeven.
+
+        Longs: stop trails (highest - trail_mult * ATR), never below entry once
+        breakeven has been reached (favorable move >= breakeven_mult * ATR).
+        Returns True when the stop was hit (exit prices set on the trade).
+        """
+        if not trade.atr_trail_enabled or trade.atr_trail_mult <= 0 or atr <= 0:
+            return False
+        entry = trade.entry_price
+        mult = trade.atr_trail_mult
+        be_mult = trade.atr_breakeven_mult
+
+        if trade.trade_type == TradeType.BUY:
+            best = trade.highest_price_since_entry
+            if best is None:
+                return False
+            if not trade.atr_breakeven_done and be_mult > 0:
+                if (best - entry) >= be_mult * atr:
+                    trade.stop_loss = entry
+                    trade.atr_breakeven_done = True
+            new_stop = _safe_round(best - mult * atr, True)
+            if trade.atr_breakeven_done and new_stop < entry:
+                new_stop = entry
+            newly_armed = trade.atr_trail_price is None
+            if trade.atr_trail_price is None or new_stop > trade.atr_trail_price:
+                trade.atr_trail_price = new_stop
+            if newly_armed:
+                # Arm this bar; evaluate hits from the NEXT bar so a wide
+                # activation bar cannot stop the position out with its own
+                # low (parity with the live executor).
+                return False
+            if _crossed_below(low, trade.atr_trail_price, tol):
+                trade.exit_time = now
+                trade.exit_price = trade.atr_trail_price
+                trade.reason = "ATR trail"
+                return True
+        else:
+            best = trade.lowest_price_since_entry
+            if best is None:
+                return False
+            if not trade.atr_breakeven_done and be_mult > 0:
+                if (entry - best) >= be_mult * atr:
+                    trade.stop_loss = entry
+                    trade.atr_breakeven_done = True
+            new_stop = _safe_round(best + mult * atr, True)
+            if trade.atr_breakeven_done and new_stop > entry:
+                new_stop = entry
+            newly_armed = trade.atr_trail_price is None
+            if trade.atr_trail_price is None or new_stop < trade.atr_trail_price:
+                trade.atr_trail_price = new_stop
+            if newly_armed:
+                return False
+            if _crossed_above(high, trade.atr_trail_price, tol):
+                trade.exit_time = now
+                trade.exit_price = trade.atr_trail_price
+                trade.reason = "ATR trail"
+                return True
+        return False
 
     @staticmethod
     def _check_trailing_stop(trade, low, high, now, tol=0.05):
@@ -972,6 +1065,18 @@ class BacktestService:
         _has_warmup = "is_warmup" in _root_cols
         _has_htf = "htf_trend" in _root_cols
         _has_htf2 = "htf2_trend" in _root_cols
+        _has_engine = "entry_engine" in _root_cols
+        _has_atr_col = "atr" in _root_cols
+        _has_regime = {"regime_dir", "regime_valid"}.issubset(_root_cols)
+
+        # MTF veto strength / neutral pass / transition pass (config-tunable;
+        # defaults preserve the legacy 0.55 whole-range veto behaviour).
+        _mtf_veto_min = float(getattr(config, "mtf_veto_min_strength", 0.55) or 0.55)
+        _mtf_neutral_pass = float(getattr(config, "mtf_neutral_pass_strength", 0.0) or 0.0)
+        _mtf_transition = bool(getattr(config, "mtf_transition_pass_enabled", False))
+        _mtf_transition_gap = float(getattr(config, "mtf_transition_min_gap_atr", 0.20) or 0.20)
+        _mtf_transition_adx = float(getattr(config, "mtf_transition_min_adx", 25.0) or 25.0)
+        _mtf_transition_size = float(getattr(config, "mtf_transition_size_mult", 0.5) or 0.5)
 
         if _has_signal:
             _sig_arr = signals["signal"].values.astype(float)
@@ -993,6 +1098,20 @@ class BacktestService:
         if _has_htf2:
             _htf2_t_arr = signals["htf2_trend"].values.astype(int)
             _htf2_s_arr = signals["htf2_strength"].values.astype(float) if "htf2_strength" in _root_cols else np.zeros(len(signals), dtype=float)
+        if _has_engine:
+            _engine_arr = signals["entry_engine"].values
+        if _has_atr_col:
+            _atr_arr = signals["atr"].values.astype(float)
+        if _has_regime:
+            _regime_dir_arr = pd.to_numeric(
+                signals["regime_dir"], errors="coerce").fillna(0).astype(int).values
+            _regime_valid_arr = signals["regime_valid"].fillna(False).astype(bool).values
+            _regime_adx_arr = (
+                signals["regime_adx"].values.astype(float)
+                if "regime_adx" in _root_cols else np.zeros(len(signals), dtype=float))
+            _regime_gap_arr = (
+                np.abs(signals["regime_gap_atr"].values.astype(float))
+                if "regime_gap_atr" in _root_cols else np.zeros(len(signals), dtype=float))
 
         prev_close = None  # replaces prev_row["close"]
         prev_dt = None     # replaces prev_row["datetime"]
@@ -1036,6 +1155,7 @@ class BacktestService:
                 _pat_val = str(_pat_arr[i]) if _has_pat else ""
                 _reason_val = str(_reason_arr[i]) if _has_reason else ""
                 _warmup_val = bool(_warmup_arr[i]) if _has_warmup else False
+                _engine_val = str(_engine_arr[i]) if _has_engine else "scalp"
             elif loop_style == "itertuples":
                 _i_idx, row = _iter_val
                 i = _i_idx
@@ -1051,6 +1171,7 @@ class BacktestService:
                 _pat_val = str(row.pattern) if _has_pat else ""
                 _reason_val = str(row.signal_reason) if _has_reason else ""
                 _warmup_val = bool(row.is_warmup) if _has_warmup else False
+                _engine_val = str(row.entry_engine) if _has_engine else "scalp"
             else:
                 _i_idx, (_idx, row) = _iter_val
                 i = _i_idx
@@ -1066,6 +1187,7 @@ class BacktestService:
                 _pat_val = str(row.get("pattern", "")) if _has_pat else ""
                 _reason_val = str(row.get("signal_reason", "")) if _has_reason else ""
                 _warmup_val = bool(row.get("is_warmup", False)) if _has_warmup else False
+                _engine_val = str(row.get("entry_engine", "scalp")) if _has_engine else "scalp"
 
             # ---- Intraday EOD close (date change) ----
             if eod_close and prev_dt is not None:
@@ -1134,6 +1256,18 @@ class BacktestService:
                     self._close_open_trade(open_trade, open_trade.exit_time, open_trade.exit_price, open_trade.reason, config)
                     open_trade = None
                     continue
+
+                # 2b. ATR trailing stop (engine-aware: trend trades use trend
+                #     settings; scalp trades only when atr_trail_all_engines)
+                if open_trade.atr_trail_enabled and _has_atr_col:
+                    _atr_i = float(_atr_arr[i])
+                    if not _is_nan(_atr_i) and self._check_atr_trail(
+                            open_trade, low, high, now, _atr_i, tol):
+                        self._close_open_trade(
+                            open_trade, open_trade.exit_time,
+                            open_trade.exit_price, open_trade.reason, config)
+                        open_trade = None
+                        continue
 
                 # 3. Trailing target check (profit-taking trail)
                 if open_trade.trailing_target_enabled:
@@ -1402,16 +1536,30 @@ class BacktestService:
                     flip = False
                     if _has_htf:
                         if _htf_t_arr[i] != 0 and sig_dir != _htf_t_arr[i]:
-                            if _htf_s_arr is not None and _htf_s_arr[i] >= MIN_MTF_STRENGTH:
+                            if _htf_s_arr is not None and _htf_s_arr[i] >= _mtf_veto_min:
                                 flip = True
                     if not flip and _has_htf2:
                         if _htf2_t_arr[i] != 0 and sig_dir != _htf2_t_arr[i]:
-                            if _htf2_s_arr is not None and _htf2_s_arr[i] >= MIN_MTF_STRENGTH:
+                            if _htf2_s_arr is not None and _htf2_s_arr[i] >= _mtf_veto_min:
                                 flip = True
                     if flip:
                         self._close_open_trade(open_trade, now, close, "MTF trend flip", config)
                         open_trade = None
                         continue
+
+                # 7b. Regime flip exit: close a trend-engine trade when the
+                #     5-minute regime turns against it. This is the hard exit
+                #     that stops the trend trade from giving back its gains.
+                if (open_trade is not None and _has_regime
+                        and bool(getattr(config, "trend_exit_on_regime_flip", True))):
+                    _engine = getattr(open_trade, "entry_engine", "") or "scalp"
+                    if _engine == "trend" and _regime_valid_arr[i]:
+                        _r_dir = int(_regime_dir_arr[i])
+                        _sig_dir = 1 if open_trade.trade_type == TradeType.BUY else -1
+                        if _r_dir != 0 and _r_dir != _sig_dir:
+                            self._close_open_trade(open_trade, now, close, "Regime flip", config)
+                            open_trade = None
+                            continue
 
             else:
                 bars_since_last_trade += 1
@@ -1432,14 +1580,35 @@ class BacktestService:
                 # Only when confirmation_live_backtest_parity is True (match live behavior)
                 if confirmation_parity:
                     skip_pending = False
-                    if _has_htf:
-                        if _htf_t_arr[i] != 0 and pending["sig"] != _htf_t_arr[i]:
-                            if _htf_s_arr is not None and _htf_s_arr[i] >= MIN_MTF_STRENGTH:
-                                skip_pending = True
-                    if not skip_pending and _has_htf2:
-                        if _htf2_t_arr[i] != 0 and pending["sig"] != _htf2_t_arr[i]:
-                            if _htf2_s_arr is not None and _htf2_s_arr[i] >= MIN_MTF_STRENGTH:
-                                skip_pending = True
+                    _pending_engine = str(pending.get("engine", "scalp"))
+                    if bool(pending.get("transition", False)):
+                        # Transition-pass entry: keep it only while the fast
+                        # regime still supports the counter-anchor direction.
+                        if (_has_regime and _regime_valid_arr[i]
+                                and int(_regime_dir_arr[i]) == int(pending["sig"])):
+                            pass
+                        else:
+                            skip_pending = True
+                    elif _pending_engine == "trend":
+                        # Trend-engine entries carry their own regime gate: drop
+                        # the entry if the regime already flipped against it.
+                        if (_has_regime and _regime_valid_arr[i]
+                                and int(_regime_dir_arr[i]) != 0
+                                and int(_regime_dir_arr[i]) != int(pending["sig"])):
+                            skip_pending = True
+                    else:
+                        if _has_htf:
+                            if _htf_t_arr[i] != 0 and pending["sig"] != _htf_t_arr[i]:
+                                if (_htf_s_arr is not None
+                                        and _htf_s_arr[i] >= _mtf_veto_min
+                                        and _htf_s_arr[i] >= _mtf_neutral_pass):
+                                    skip_pending = True
+                        if not skip_pending and _has_htf2:
+                            if _htf2_t_arr[i] != 0 and pending["sig"] != _htf2_t_arr[i]:
+                                if (_htf2_s_arr is not None
+                                        and _htf2_s_arr[i] >= _mtf_veto_min
+                                        and _htf2_s_arr[i] >= _mtf_neutral_pass):
+                                    skip_pending = True
                     if skip_pending:
                         sig_time = pending.get("signal_time", "unknown")
                         print(f"  [CONFIRMATION] Signal at {sig_time} rejected: MTF trend opposed")
@@ -1517,12 +1686,20 @@ class BacktestService:
                 sl_pending, tgt_pending = self._denan_sl_tp(
                     sl_pending, tgt_pending, entry_price,
                     1 if direction == TradeType.BUY else -1, config)
+                if bool(getattr(config, "ride_trend_mode", False)):
+                    # Ride mode: no fixed target, the position rides the
+                    # ATR trail until trail/SL/MTF-regime flip/EOD.
+                    tgt_pending = None
+                _pending_engine = str(pending.get("engine", "scalp"))
+                _entry_qty = config.quantity
+                if pending.get("transition", False) and _mtf_transition_size > 0:
+                    _entry_qty = max(1, int(round(config.quantity * _mtf_transition_size)))
                 self._trade_counter += 1
                 trade_id = Trade.generate_trade_id(self._session_short, self._trade_counter)
                 open_trade = Trade(
                     entry_time=now,
                     entry_price=entry_price,
-                    quantity=config.quantity,
+                    quantity=_entry_qty,
                     trade_type=direction,
                     trade_id=trade_id,
                     stop_loss=sl_pending,
@@ -1530,10 +1707,11 @@ class BacktestService:
                     pattern=pending.get("pattern", ""),
                     reason=pending.get("reason", ""),
                     is_warmup=pending.get("is_warmup", False),
+                    entry_engine=_pending_engine,
                 )
                 self._apply_trade_extras(open_trade, config)
                 self._build_partial_levels(open_trade, config)
-                e_cost_total, _, _ = self._compute_entry_costs(entry_price, config.quantity, config)
+                e_cost_total, _, _ = self._compute_entry_costs(entry_price, _entry_qty, config)
                 open_trade.entry_cost = e_cost_total
                 trades.append(open_trade)
                 bars_since_entry = 0
@@ -1544,15 +1722,31 @@ class BacktestService:
             # ---- MTF trend filter: skip signals opposing ANY higher timeframe trend ----
             if open_trade is None and _sig_val in (1.0, -1.0):
                 sig_dir = int(_sig_val)
+                transition_entry = False
+                _is_trend_sig = (_engine_val == "trend")
                 skip = False
-                if _has_htf:
-                    if _htf_t_arr[i] != 0 and sig_dir != _htf_t_arr[i]:
-                        if _htf_s_arr is not None and _htf_s_arr[i] >= MIN_MTF_STRENGTH:
-                            skip = True
-                if not skip and _has_htf2:
-                    if _htf2_t_arr[i] != 0 and sig_dir != _htf2_t_arr[i]:
-                        if _htf2_s_arr is not None and _htf2_s_arr[i] >= MIN_MTF_STRENGTH:
-                            skip = True
+                if not _is_trend_sig:
+                    if _has_htf:
+                        if _htf_t_arr[i] != 0 and sig_dir != _htf_t_arr[i]:
+                            if (_htf_s_arr is not None
+                                    and _htf_s_arr[i] >= _mtf_veto_min
+                                    and _htf_s_arr[i] >= _mtf_neutral_pass):
+                                skip = True
+                    if not skip and _has_htf2:
+                        if _htf2_t_arr[i] != 0 and sig_dir != _htf2_t_arr[i]:
+                            if (_htf2_s_arr is not None
+                                    and _htf2_s_arr[i] >= _mtf_veto_min
+                                    and _htf2_s_arr[i] >= _mtf_neutral_pass):
+                                skip = True
+                    if skip and _mtf_transition and _has_regime:
+                        # Transition pass: a strongly-confirmed fast regime can
+                        # override a weak counter-anchor (half-size entry).
+                        if (_regime_valid_arr[i]
+                                and int(_regime_dir_arr[i]) == sig_dir
+                                and float(_regime_adx_arr[i]) >= _mtf_transition_adx
+                                and float(_regime_gap_arr[i]) >= _mtf_transition_gap):
+                            skip = False
+                            transition_entry = True
                 if skip:
                     if not hasattr(self, '_mtf_skip_count'):
                         self._mtf_skip_count = 0
@@ -1575,6 +1769,10 @@ class BacktestService:
                 sl, tgt = self._denan_sl_tp(sl, tgt, entry, sig, config)
                 sl = None if _is_nan(sl) else float(sl)
                 tgt = None if _is_nan(tgt) else float(tgt)
+                if bool(getattr(config, "ride_trend_mode", False)):
+                    # Ride mode: no fixed target, the position rides the
+                    # ATR trail until trail/SL/MTF-regime flip/EOD.
+                    tgt = None
 
                 # Validate SL/TP sanity: skip invalid entries
                 if sl is not None and tgt is not None and entry > 0:
@@ -1592,18 +1790,23 @@ class BacktestService:
                         "pattern": _pat_val,
                         "reason": _reason_val,
                         "is_warmup": _warmup_val,
+                        "engine": _engine_val,
+                        "transition": bool(transition_entry),
                         "signal_bar_high": float(high),
                         "signal_bar_low": float(low),
                         "signal_time": str(now),
                         "pending_bars": 0,
                     }
                 else:
+                    _entry_qty = config.quantity
+                    if transition_entry and _mtf_transition_size > 0:
+                        _entry_qty = max(1, int(round(config.quantity * _mtf_transition_size)))
                     self._trade_counter += 1
                     trade_id = Trade.generate_trade_id(self._session_short, self._trade_counter)
                     open_trade = Trade(
                         entry_time=now,
                         entry_price=entry,
-                        quantity=config.quantity,
+                        quantity=_entry_qty,
                         trade_type=direction,
                         trade_id=trade_id,
                         stop_loss=sl,
@@ -1611,10 +1814,11 @@ class BacktestService:
                         pattern=_pat_val,
                         reason=_reason_val,
                         is_warmup=_warmup_val,
+                        entry_engine=_engine_val,
                     )
                     self._apply_trade_extras(open_trade, config)
                     self._build_partial_levels(open_trade, config)
-                    e_cost_total, _, _ = self._compute_entry_costs(entry, config.quantity, config)
+                    e_cost_total, _, _ = self._compute_entry_costs(entry, _entry_qty, config)
                     open_trade.entry_cost = e_cost_total
                     trades.append(open_trade)
                     bars_since_entry = 0

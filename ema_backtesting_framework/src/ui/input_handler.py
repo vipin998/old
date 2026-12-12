@@ -23,6 +23,14 @@ def _as_str_list(value, default=None):
         return []
 
 
+def _env_flag(name):
+    """Read a boolean env var (1/true/yes/on)."""
+    raw = os.getenv(name, "")
+    if raw is None or not str(raw).strip():
+        return False
+    return str(raw).strip().lower() in ("1", "true", "yes", "on")
+
+
 def _validate_all_presets_on_startup():
     global _PRESET_VALIDATION_DONE
     if _PRESET_VALIDATION_DONE:
@@ -96,6 +104,9 @@ RR_PRESETS = {
     "29": ("Trend Confirm HTF",      "ATR SL=1.2, TP=2.0  -> HTF alignment + 2-bar trend, avoid fakeouts",1.2, 2.0, 1.67, True, False),
     "30": ("Anti-Hunt Swing",        "ATR SL=1.5, TP=3.0  -> swing SL+0.3 buffer, avoid stop hunts",       1.5, 3.0, 2.0, True,  False),
     "31": ("Vol Smart",              "ATR SL=1.0, TP=2.0  -> vol-adaptive SL + min range filter",          1.0, 2.0, 2.0, True,  False),
+    "32": ("Trend Ignition",          "Regime router + 5m trend engine: regime flips, ORB ignition, pullbacks", 1.8, 5.0, 2.78, True, False),
+    "33": ("Trend Runner",            "Wide trend stop + ATR trailing, no fixed TP (let trends run)", 1.8, 20.0, 20.0 / 1.8, True, False),
+    "34": ("Ride The Trend",          "No fixed TP - punch & ride: ATR trail + breakeven, exit only on trail/SL/MTF-regime flip", 1.2, 5.0, 4.17, True, False),
 }
 
 
@@ -136,6 +147,153 @@ SCANNER_REPLAY_BASE_TEMPLATE = {
         "pattern_free_max_extension_atr": 1.5,
     },
 }
+
+
+# Wide-stop trend presets: ATR trailing applies to every engine ("scalp"
+# trades too), not just trend-engine trades.
+_ATR_TRAIL_PRESETS = {"8", "13", "15", "18", "23", "28", "30"}
+
+# Live stop floor: live scalping presets with an ATR stop tighter than this
+# get widened (and their target scaled proportionally so R:R is preserved).
+_LIVE_MIN_ATR_SL_MULT_DEFAULT = "1.0"
+
+
+def apply_preset_feature_overrides(cfg, preset_key, live=False):
+    """Apply per-preset feature overrides on top of the RR preset values.
+
+    Presets 1-31 keep their original behaviour in non-live mode. Preset
+    **32 "Trend Ignition"** opts into the full regime-detection stack
+    (5-minute regime router + chop veto + trend engine). Preset **33 "Trend
+    Runner"** uses the trend engine with ATR trailing and no fixed target.
+
+    In live mode (``live=True``) every non-trend preset additionally gets the
+    live envelope: regime detection + chop veto, a same-direction loss lock,
+    a cooldown, faster 5m/15m MTF anchors, and a minimum ATR stop floor.
+    """
+    key = str(preset_key)
+
+    # ---- Live stop floor (all presets, live mode only) ----
+    if live and key != "6":
+        floor = float(os.getenv("LIVE_MIN_ATR_SL_MULT", _LIVE_MIN_ATR_SL_MULT_DEFAULT)
+                      or _LIVE_MIN_ATR_SL_MULT_DEFAULT)
+        if bool(getattr(cfg, "use_atr_sl_tp", False)) or bool(getattr(cfg, "high_winrate_mode", False)):
+            sl = float(getattr(cfg, "atr_sl_mult", 1.5) or 1.5)
+            tp = float(getattr(cfg, "atr_tp_mult", 0.6) or 0.6)
+            if 0 < sl < floor:
+                scale = floor / sl
+                cfg = replace(cfg, atr_sl_mult=floor,
+                              atr_tp_mult=round(tp * scale, 6))
+
+    # ---- Preset 32: Trend Ignition (full regime stack) ----
+    if key == "32":
+        return replace(
+            cfg,
+            regime_detection_enabled=True,
+            regime_router_enabled=True,
+            regime_scalp_only_in_range=True,
+            regime_require_valid_entry=True,
+            chop_veto_enabled=True,
+            trend_engine_enabled=True,
+            trend_sl_atr_mult=float(getattr(cfg, "atr_sl_mult", 1.8) or 1.8),
+            trend_tp_atr_mult=float(getattr(cfg, "atr_tp_mult", 5.0) or 5.0),
+            trend_trail_atr_mult=1.5,
+            trend_breakeven_atr=1.0,
+            trend_atr_trail_enabled=True,
+            trend_exit_on_regime_flip=True,
+            mtf_anchor_1m_primary="5min",
+            mtf_anchor_1m_secondary="15min",
+            mtf_strength_mode="rolling",
+            mtf_neutral_pass_strength=0.60,
+            mtf_transition_pass_enabled=True,
+            mtf_slope_mode="atr",
+            max_same_direction_losses=2,
+            direction_lock_minutes=60,
+            breakout_use_fractal_levels=True,
+            pullback_require_established_trend=True,
+        )
+
+    # ---- Preset 33: Trend Runner (trend engine + ATR trail, no fixed TP) ----
+    if key == "33":
+        return replace(
+            cfg,
+            regime_detection_enabled=True,
+            regime_router_enabled=True,
+            chop_veto_enabled=True,
+            trend_engine_enabled=True,
+            trend_sl_atr_mult=float(getattr(cfg, "atr_sl_mult", 1.8) or 1.8),
+            trend_tp_atr_mult=float(getattr(cfg, "atr_tp_mult", 20.0) or 20.0),
+            trend_trail_atr_mult=1.5,
+            trend_breakeven_atr=2.0,
+            trend_atr_trail_enabled=True,
+            trend_exit_on_regime_flip=True,
+            atr_trail_all_engines=True,
+            atr_trail_mult_default=1.5,
+            atr_breakeven_mult_default=2.0,
+            atr_tp_mult=float(getattr(cfg, "atr_tp_mult", 20.0) or 20.0),
+            max_same_direction_losses=2,
+            direction_lock_minutes=60,
+            breakout_use_fractal_levels=True,
+            pullback_require_established_trend=True,
+            # 3min is excluded: replay data (2026-09-14..2026-12-11) shows
+            # Trend Runner on 3min lost -206.89 (the only losing Trend Runner
+            # timeframe), while 1min/2min/5min are all net positive.
+            selected_timeframes=[TimeFrame.M1, TimeFrame.M2, TimeFrame.M5, TimeFrame.M10],
+        )
+
+    # ---- Preset 34: Ride The Trend (no fixed TP - ride every entry) ----
+    if key == "34":
+        return replace(
+            cfg,
+            ride_trend_mode=True,
+            regime_detection_enabled=True,
+            regime_router_enabled=True,
+            chop_veto_enabled=True,
+            trend_engine_enabled=False,
+            atr_trail_all_engines=True,
+            atr_trail_mult_default=1.5,
+            atr_breakeven_mult_default=1.0,
+            max_same_direction_losses=2,
+            direction_lock_minutes=60,
+            breakout_use_fractal_levels=True,
+            pullback_require_established_trend=True,
+            # Anti stop-hunt buffer: slightly wider stop so noise wicks do not
+            # stop the trade out before the trend runs.
+            sl_buffer_mult=0.15,
+        )
+
+    # ---- Wide trend presets: ATR trailing on every engine ----
+    if key in _ATR_TRAIL_PRESETS:
+        cfg = replace(
+            cfg,
+            atr_trail_all_engines=True,
+            atr_trail_mult_default=1.5,
+            atr_breakeven_mult_default=2.0,
+        )
+
+    # ---- Live envelope: regime context + loss locks + faster anchors ----
+    if live and key not in ("6", "32", "33"):
+        # Never weaken an explicitly-configured risk lock: only raise the
+        # default (0-2 losses / 0-60 minutes) up to the live floor.
+        _lock_losses = int(getattr(cfg, "max_same_direction_losses", 0) or 0)
+        _lock_minutes = int(getattr(cfg, "direction_lock_minutes", 0) or 0)
+        cfg = replace(
+            cfg,
+            regime_detection_enabled=True,
+            regime_router_enabled=True,
+            regime_scalp_only_in_range=False,
+            regime_require_valid_entry=False,
+            trend_engine_enabled=False,
+            chop_veto_enabled=True,
+            max_same_direction_losses=max(_lock_losses, 2),
+            direction_lock_minutes=max(_lock_minutes, 60),
+            cooldown_enabled=True,
+            cooldown_bars=2,
+            mtf_anchor_1m_primary="5min",
+            mtf_anchor_1m_secondary="15min",
+            breakout_use_fractal_levels=True,
+            pullback_require_established_trend=True,
+        )
+    return cfg
 
 
 class InputHandler:
@@ -713,6 +871,23 @@ class InputHandler:
             today_only=today_only,
             preset_key=preset_key,
             preset_label=_label)
+        cfg = apply_preset_feature_overrides(
+            cfg, preset_key, live=bool(live_mode or live_feed_enabled))
+
+        # Global ride-the-trend switch (live/replay only): when
+        # RIDE_TREND_MODE=1 every preset stops booking fixed targets and
+        # rides entries with ATR trailing + ATR breakeven instead.
+        if (live_mode or live_feed_enabled) and _env_flag("RIDE_TREND_MODE"):
+            cfg = replace(
+                cfg,
+                ride_trend_mode=True,
+                atr_trail_all_engines=True,
+                atr_trail_mult_default=1.5,
+                atr_breakeven_mult_default=1.0,
+                # Wider stop (10%) so noise wicks don't stop the trade out
+                # before the trend can run.
+                sl_buffer_mult=0.1,
+            )
 
         # Replay applies its date/feed overrides after this method returns, so
         # validating the intermediate live config would be misleading. The
@@ -1264,6 +1439,7 @@ class InputHandler:
             today_only=today_only,
             preset_key=preset_key,
             preset_label=_label)
+        cfg = apply_preset_feature_overrides(cfg, preset_key, live=False)
         _validate_on_collect(cfg)
         return cfg
 

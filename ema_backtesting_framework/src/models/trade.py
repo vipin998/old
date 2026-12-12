@@ -43,6 +43,15 @@ class Trade:
     highest_price_since_entry: Optional[float] = None
     lowest_price_since_entry: Optional[float] = None
 
+    # ATR-based trailing stop (engine-aware: "trend" vs "scalp").
+    # Independent of the percentage-based trailing stop above.
+    entry_engine: str = "scalp"
+    atr_trail_enabled: bool = False
+    atr_trail_mult: float = 0.0
+    atr_breakeven_mult: float = 0.0
+    atr_breakeven_done: bool = False
+    atr_trail_price: Optional[float] = None
+
     # Breakeven stop
     breakeven_enabled: bool = False
     breakeven_triggered: bool = False

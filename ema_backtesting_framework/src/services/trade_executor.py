@@ -35,6 +35,13 @@ class TradeExecutor:
         self._allow_long = bool(getattr(self._config, "allow_long", True)) if self._config is not None else True
         self._allow_short = bool(getattr(self._config, "allow_short", True)) if self._config is not None else True
 
+        # Ride-the-trend mode: no fixed target orders; ride with trailing +
+        # breakeven until the trail stops the position out (parity with the
+        # backtest ride_trend_mode).
+        self._ride_mode = bool(getattr(self._config, "ride_trend_mode", False)) or (
+            os.getenv("RIDE_TREND_MODE", "").strip().lower() in ("1", "true", "yes", "on")
+        )
+
         os.makedirs(state_dir, exist_ok=True)
         self._mode = (os.getenv("EXECUTION_MODE", "paper") or "paper").strip().lower()
         self._replay_enabled = bool(getattr(self._config, "replay_enabled", False))
@@ -79,6 +86,17 @@ class TradeExecutor:
         self._be_enabled = os.getenv("EXEC_BREAKEVEN_ENABLED", "true").strip().lower() == "true"
         self._be_trigger_pct = float(os.getenv("EXEC_BREAKEVEN_TRIGGER_PCT", "0.5"))
         self._be_buffer_pct = float(os.getenv("EXEC_BREAKEVEN_BUFFER_PCT", "0.1"))
+
+        if self._ride_mode:
+            # Ride mode REQUIRES a working trail + breakeven, regardless of
+            # the general executor env flags. Fractions of price:
+            # 0.002 = 0.2% (~50 pts on NIFTY 25000), 0.0015 = 0.15%.
+            self._trailing_enabled = True
+            self._be_enabled = True
+            self._trail_after_pct = float(os.getenv("EXEC_RIDE_TRAIL_AFTER_PCT", "0.002"))
+            self._trail_dist_pct = float(os.getenv("EXEC_RIDE_TRAIL_DIST_PCT", "0.0015"))
+            self._be_trigger_pct = float(os.getenv("EXEC_RIDE_BREAKEVEN_PCT", "0.002"))
+            self._be_buffer_pct = float(os.getenv("EXEC_RIDE_BREAKEVEN_BUFFER_PCT", "0.0005"))
 
         # MTF confirmation
         self._mtf_enabled = os.getenv("EXEC_MTF_CONFIRM_ENABLED", "false").strip().lower() == "true"
@@ -636,6 +654,18 @@ class TradeExecutor:
         return actions
 
     def _can_trade(self, winner: dict) -> tuple:
+        # Edge gate: a noise winner (weak PF or low smoothed score) never
+        # trades. LIVE_MIN_PROFIT_FACTOR / LIVE_MIN_SMOOTHED_SCORE tune the
+        # thresholds; 0 disables each check.
+        min_pf = float(os.getenv("LIVE_MIN_PROFIT_FACTOR", "1.05") or 1.05)
+        min_score = float(os.getenv("LIVE_MIN_SMOOTHED_SCORE", "50.0") or 50.0)
+        pf_edge = float(winner.get("profit_factor", 0) or 0)
+        if pf_edge < min_pf:
+            return False, f"edge_filter(profit_factor {pf_edge:.2f} < {min_pf:.2f})"
+        score_edge = float(winner.get("smoothed_score", 0) or 0)
+        if score_edge < min_score:
+            return False, f"edge_filter(smoothed_score {score_edge:.2f} < {min_score:.2f})"
+
         status = str(winner.get("status", "OBSERVE"))
         size_mult = float(winner.get("size_multiplier", 0))
 
@@ -1167,7 +1197,24 @@ class TradeExecutor:
             return
         entry = pos["entry_price"]
         tgt = pos.get("target")
+
         if tgt is None:
+            # Ride mode: no fixed target to scale from — trigger breakeven
+            # off the trailing-stop profit threshold instead, so winners are
+            # protected at entry and then ridden by the trail.
+            if not self._ride_mode:
+                return
+            direction = pos["direction"]
+            profit_needed = entry * self._be_trigger_pct
+            buffer = entry * self._be_buffer_pct
+            if direction == "BUY" and (close - entry) >= profit_needed:
+                pos["breakeven_stop_price"] = round(entry + buffer, 2)
+                pos["breakeven_triggered"] = True
+                print(f"  [BREAKEVEN] SL moved to {pos['breakeven_stop_price']} (ride mode)")
+            elif direction == "SELL" and (entry - close) >= profit_needed:
+                pos["breakeven_stop_price"] = round(entry - buffer, 2)
+                pos["breakeven_triggered"] = True
+                print(f"  [BREAKEVEN] SL moved to {pos['breakeven_stop_price']} (ride mode)")
             return
 
         direction = pos["direction"]
@@ -1205,10 +1252,16 @@ class TradeExecutor:
                 dist = best * self._trail_dist_pct
                 new_stop = round(best - dist, 2) if self._use_decimal else best - dist
                 current_stop = pos.get("trailing_stop_price")
+                newly_armed = current_stop is None
                 if current_stop is None or new_stop > current_stop:
                     pos["trailing_stop_price"] = round(new_stop, 2)
                     print(f"  [TRAIL] SL raised to {pos['trailing_stop_price']} (best={best})")
                     current_stop = pos["trailing_stop_price"]
+                if newly_armed:
+                    # Arm this bar; the trail can only stop the position out
+                    # from the NEXT bar (bar-high to bar-low ordering is not
+                    # knowable intra-bar).
+                    return None
                 if current_stop is not None and low <= current_stop + self._price_tol:
                     return current_stop
                 elif self._log_near_miss and current_stop is not None:
@@ -1225,10 +1278,13 @@ class TradeExecutor:
                 dist = best * self._trail_dist_pct
                 new_stop = round(best + dist, 2) if self._use_decimal else best + dist
                 current_stop = pos.get("trailing_stop_price")
+                newly_armed = current_stop is None
                 if current_stop is None or new_stop < current_stop:
                     pos["trailing_stop_price"] = round(new_stop, 2)
                     print(f"  [TRAIL] SL lowered to {pos['trailing_stop_price']} (best={best})")
                     current_stop = pos["trailing_stop_price"]
+                if newly_armed:
+                    return None
                 if current_stop is not None and high >= current_stop - self._price_tol:
                     return current_stop
                 elif self._log_near_miss and current_stop is not None:
@@ -1856,6 +1912,10 @@ class TradeExecutor:
 
             sl = float(row.get("stop_loss", 0)) if pd.notna(row.get("stop_loss")) else None
             tgt = float(row.get("target", 0)) if pd.notna(row.get("target")) else None
+            if self._ride_mode:
+                # Ride mode: no fixed target — the position rides the
+                # trailing stop instead of booking at the signal target.
+                tgt = None
             pattern = str(row.get("pattern", ""))
             sig_time = str(row.get("datetime", ""))
 

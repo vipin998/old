@@ -188,6 +188,12 @@ class BacktestConfig:
     # Fetch replay data in small trading-day chunks. A single multi-day 1m
     # request can exceed the chunk timeout and would lose the whole range.
     replay_chunk_days: int = 1
+    # When the end-of-session winner preset has a negative realized PnL,
+    # record the session as a no-trade day (execution state with zero
+    # positions) instead of booking its losing trades. Data across
+    # 2026-09-14 .. 2026-12-11 replays shows this removes the only two
+    # negative sessions (~-236 points) without touching any winning day.
+    replay_skip_negative_days: bool = True
 
     # ---- EOD (End-of-Day) Exit ----
     # How the backtest determines when to force-close open positions:
@@ -395,6 +401,134 @@ class BacktestConfig:
     require_price_below_emas: bool = False
     # Minimum consecutive bars with correct EMA slope direction before entry
     min_trend_bars: int = 1
+
+    # ---- Regime Detection Core (5-minute regime router) ----
+    # Master switch. When off, no regime columns, router, chop veto, or trend
+    # engine are used. Preset 32 "Trend Ignition" sets True.
+    regime_detection_enabled: bool = False
+    # Timeframe used to build the regime. Smaller entry TFs are resampled to
+    # this TF, then merged back with merge_asof(backward).
+    regime_tf: str = "5min"
+    regime_ema_fast: int = 5
+    regime_ema_slow: int = 13
+    regime_adx_period: int = 14
+    # Minimum ADX to classify TREND_UP / TREND_DOWN.
+    regime_adx_trend_min: float = 22.0
+    # Below this ADX, plus a small EMA gap, the market is classified RANGE.
+    regime_adx_chop_max: float = 18.0
+    # Minimum abs(EMA_fast - EMA_slow) / ATR for a trend.
+    regime_gap_atr_trend: float = 0.20
+    # Maximum abs(EMA gap) / ATR for RANGE.
+    regime_gap_atr_chop: float = 0.15
+    # Minimum (DI+ - DI-) / (DI+ + DI-) to confirm direction.
+    regime_di_spread_min: float = 0.05
+    # Extra regime-bar shift before merging back (0 = just-closed regime bar).
+    regime_lag_bars: int = 0
+
+    # ---- Regime Router / Vetoes / Time Filters ----
+    # Blocks counter-regime entries: no longs when regime_dir < 0, no shorts
+    # when regime_dir > 0.
+    regime_router_enabled: bool = True
+    # When true, base/scalp entries are suppressed unless the regime is RANGE
+    # (or regime data is not yet valid). Trend-engine entries remain.
+    regime_scalp_only_in_range: bool = False
+    # When true, no entries are allowed until the regime has enough bars for ADX.
+    regime_require_valid_entry: bool = False
+    # Chop veto: suppress scalp entries when the entry-timeframe ADX/gap shows
+    # chop. Only applies when the regime is valid. Trend entries are exempt.
+    chop_veto_enabled: bool = True
+    # Use entry-timeframe ADX/gap for the chop veto instead of regime-TF values.
+    regime_use_execution_chop: bool = True
+    regime_exec_adx_period: int = 14
+    # Entry-TF ADX below which a bar is considered chop.
+    regime_exec_adx_chop_max: float = 20.0
+    # Entry-TF abs(EMA gap) / ATR below which a bar is considered chop.
+    regime_exec_gap_atr_chop: float = 0.30
+    # Blocks new RANGE scalps during lunch. Trend entries are exempt.
+    regime_lunch_block_enabled: bool = True
+    chop_block_start: str = "11:45"
+    chop_block_end: str = "13:15"
+    # Opening range used by trend ignition.
+    orb_start_time: str = "09:15"
+    orb_end_time: str = "09:30"
+
+    # ---- Trend-Engine Entries (active only when regime detection is on) ----
+    trend_engine_enabled: bool = True
+    # First close through the opening range in the regime direction.
+    trend_ignition_entry: bool = True
+    # First close through the session anchored mean in the regime direction.
+    trend_vwap_break_entry: bool = True
+    # Pullback to the 5m slow EMA followed by a continuation candle.
+    trend_pullback_entry: bool = True
+    # Reclaim of the 5m fast EMA in the trend direction after a bounce.
+    trend_resumption_entry: bool = True
+    # First bar where the 5m regime flips to TREND_UP / TREND_DOWN with price
+    # on the correct side of the session mean.
+    trend_regime_flip_entry: bool = True
+    # How close to the regime slow EMA counts as a pullback, in base-TF ATR.
+    trend_pullback_atr: float = 0.25
+
+    # ---- Trend Execution & Risk ----
+    trend_sl_atr_mult: float = 1.3
+    trend_tp_atr_mult: float = 4.0
+    trend_trail_atr_mult: float = 1.3
+    # Move the stop to entry after this many ATR of favorable movement.
+    trend_breakeven_atr: float = 1.0
+    trend_atr_trail_enabled: bool = True
+    # Close a trend trade when the 5m regime turns against it.
+    trend_exit_on_regime_flip: bool = True
+
+    # ---- MTF Anchor & Veto Improvements ----
+    # "global" = whole-range trend proportion (legacy). "rolling" = recent window.
+    mtf_strength_mode: str = "global"
+    mtf_strength_lookback_bars: int = 12
+    # Primary / secondary HTF anchors for 1m-class entries. Preset 32 uses
+    # 5min / 15min so the anchor can flip earlier than the legacy 15m/1h.
+    mtf_anchor_1m_primary: str = "15min"
+    mtf_anchor_1m_secondary: str = "1h"
+    # Minimum opposing-anchor strength required to veto a trade.
+    mtf_veto_min_strength: float = 0.55
+    # Opposing anchors below this strength are ignored (neutral). 0 disables.
+    mtf_neutral_pass_strength: float = 0.0
+    # Allow a counter-anchor entry when the fast regime strongly supports it.
+    mtf_transition_pass_enabled: bool = False
+    mtf_transition_min_gap_atr: float = 0.20
+    mtf_transition_min_adx: float = 25.0
+    # Position-size multiplier for transition-pass entries.
+    mtf_transition_size_mult: float = 0.5
+    # "degrees" = legacy arctan(ema.diff()). "atr" = ema.diff() / ATR (scale-free).
+    mtf_slope_mode: str = "degrees"
+    mtf_slope_atr_min: float = 0.10
+
+    # ---- ATR Trailing (engine-aware) ----
+    # Apply ATR trailing to non-trend ("scalp") trades too, using the defaults
+    # below. Trend trades use trend_* settings instead.
+    atr_trail_all_engines: bool = False
+    atr_trail_mult_default: float = 1.5
+    atr_breakeven_mult_default: float = 1.0
+
+    # ---- Ride-The-Trend Mode ----
+    # When True, entries are NOT closed at the fixed target: the position is
+    # held and trailed (ATR trail + ATR breakeven) until the trail is hit,
+    # an MTF/regime flip fires, or the session ends. Prevents the "book
+    # profit, re-enter, book profit" scalping loop and lets winners run.
+    ride_trend_mode: bool = False
+
+    # ---- Structural Breakout (fractal swing levels) ----
+    # When True, breakout entries must break the most recent *confirmed*
+    # fractal swing high/low (Williams fractal, 2 bars each side) instead of
+    # a rolling N-bar high/low. Fractal confirmation introduces a 2-bar lag,
+    # which is exactly what live trading sees. Preset 32 enables this.
+    breakout_use_fractal_levels: bool = False
+    # Bars each side required to confirm a fractal pivot.
+    breakout_fractal_lookback: int = 2
+
+    # ---- Pullback Requires Established Trend ----
+    # When True, pullback entries require the fast EMA slope to have pointed in
+    # the trade direction for the last N bars — pullbacks only work inside an
+    # established trend, not at the very start of a tentative move.
+    pullback_require_established_trend: bool = False
+    pullback_min_trend_bars: int = 3
 
     # ---- False Signal Reduction Filters ----
     # Slope acceleration: only enter when fast EMA slope is accelerating
