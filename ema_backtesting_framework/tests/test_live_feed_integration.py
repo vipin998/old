@@ -130,9 +130,14 @@ def test_live_all_presets_iteration(tmp_path):
                                        + datetime.now().strftime("%Y%m%d") + ".csv"))
 
 
-def _seed_winner_history(state_dir, winner="1", times_first=2):
+def _seed_winner_history(state_dir, winner="1", times_first=None):
     """Seed state files so the stable-winner skip triggers without running
-    the 2 warm-up scans that would normally accumulate the #1 tally."""
+    the warm-up scans that would normally accumulate the #1 tally (the skip
+    needs >= STABLE_WINNER_MIN_FIRSTS first-place finishes)."""
+    from src.application import STABLE_WINNER_MIN_FIRSTS
+
+    if times_first is None:
+        times_first = STABLE_WINNER_MIN_FIRSTS
     today = datetime.now().strftime("%Y%m%d")
     presets = [str(k) for k in range(1, 32) if k != 6]
     rows = [
@@ -151,10 +156,16 @@ def _seed_winner_history(state_dir, winner="1", times_first=2):
 
 
 def test_stable_winner_skip_can_be_disabled(tmp_path, monkeypatch):
-    """With a 2x #1 stable winner the skip optimization runs only 3 presets;
-    LIVE_SKIP_PRESETS_ENABLED=false (or config stable_winner_skip_enabled
-    =False) restores the full preset sweep."""
+    """With a STABLE_WINNER_MIN_FIRSTS-x #1 stable winner the skip optimization
+    runs only 3 presets; LIVE_SKIP_PRESETS_ENABLED=false (or config
+    stable_winner_skip_enabled=False) restores the full preset sweep."""
     import glob
+
+    # The framework's Config._load_env_files() may have loaded a real .env
+    # (e.g. LIVE_SKIP_PRESETS_ENABLED=false) into os.environ during other
+    # tests - clear it so the default (config attr) governs this test.
+    monkeypatch.delenv("LIVE_SKIP_PRESETS_ENABLED", raising=False)
+    monkeypatch.delenv("LIVE_SKIP_MIN_FIRSTS", raising=False)
 
     bars = _synthetic_bars()
     config = BacktestConfig(
@@ -261,6 +272,85 @@ def test_execution_state_ledger_keeps_published_opens(tmp_path):
         and abs(float(p.get("entry_price", 0)) - 25931.25) < 1e-9
         for p in opens
     ), f"published open position was dropped: {opens}"
+
+
+def test_stale_open_positions_not_published_in_live_mode(tmp_path):
+    """Live mode: open positions whose entry fired more than
+    live_feed_open_max_age_minutes ago are not published to execution_state
+    (a newly promoted winner brings its whole-day simulation with it)."""
+    import json
+    from datetime import timedelta
+
+    from src.services.ist_timezone import ist_today
+
+    day = ist_today()
+    app = Application()
+    now_naive = app._now().replace(tzinfo=None)
+    recent = (now_naive - timedelta(minutes=5)).strftime("%Y-%m-%d %H:%M:%S")
+    old = (now_naive - timedelta(minutes=90)).strftime("%Y-%m-%d %H:%M:%S")
+
+    export_dir = tmp_path / "run"
+    export_dir.mkdir()
+    pd.DataFrame([
+        ["1min", "t1", old, 25800.0, 1, "SELL", "", "", "", "SELL"],
+        ["1min", "t2", recent, 25790.0, 1, "BUY", "", "", "", "BUY"],
+    ], columns=[
+        "timeframe", "trade_id", "entry_time", "entry_price", "quantity",
+        "trade_type", "exit_time", "exit_price", "pnl", "reason",
+    ]).to_csv(export_dir / "trades_1min.csv", index=False)
+
+    winner = {
+        "preset": "1", "label": "Balanced (recommended)", "best_tf": "1min",
+        "smoothed_score": 0.0, "profit_factor": 0.0, "total_pnl": 0.0,
+        "export_dir": str(export_dir),
+    }
+    # Signal rows: one stale (same 90-min-old timestamp), one fresh.
+    pd.DataFrame([
+        [old + "+05:30", -1, 25800.0],
+        [recent + "+05:30", 1, 25790.0],
+    ], columns=["datetime", "signal", "entry_price"]).to_csv(
+        export_dir / "signals_1min.csv", index=False)
+    # A recent closed trade so the ledger realized pnl is non-zero.
+    pd.DataFrame([
+        ["1min", "t3", recent, 25790.0, 1, "BUY",
+         (now_naive - timedelta(minutes=2)).strftime("%Y-%m-%d %H:%M:%S"),
+         25800.0, 10.0, "Target"],
+    ], columns=[
+        "timeframe", "trade_id", "entry_time", "entry_price", "quantity",
+        "trade_type", "exit_time", "exit_price", "pnl", "reason",
+    ]).to_csv(export_dir / "trades_1min.csv", mode="a", header=False, index=False)
+
+    cfg = BacktestConfig(
+        symbol="NIFTY", start_date="2026-01-01", end_date="2026-01-02",
+        live_feed_enabled=True, live_feed_open_max_age_minutes=10,
+    )
+    app._write_backtest_execution_state(
+        str(export_dir), day, config=cfg, winner=winner, state_dir=str(tmp_path))
+
+    state = json.loads((tmp_path / f"execution_state_{day.isoformat()}.json").read_text())
+    published = [p.get("entry_time") for p in state["open_positions"]]
+    assert recent in published, f"fresh open was not published: {published}"
+    assert old not in published, f"stale open was published: {published}"
+
+    # executed_signals: stale signal rows are filtered out too.
+    sig_keys = [e.get("key") for e in state["executed_signals"]]
+    assert any(recent[:16] in k for k in sig_keys), f"fresh signal missing: {sig_keys}"
+    assert not any(old[:16] in k for k in sig_keys), f"stale signal present: {sig_keys}"
+
+    # signal_info.total_pnl mirrors the ledger realized pnl, not stale stats.
+    assert state["signal_info"]["total_pnl"] == 10.0
+    assert all(e["total_pnl"] == 10.0 for e in state["executed_signals"])
+
+    # Disabled filter (<=0): the old open IS published (legacy behaviour).
+    cfg0 = BacktestConfig(
+        symbol="NIFTY", start_date="2026-01-01", end_date="2026-01-02",
+        live_feed_enabled=True, live_feed_open_max_age_minutes=0,
+    )
+    app._write_backtest_execution_state(
+        str(export_dir), day, config=cfg0, winner=winner, state_dir=str(tmp_path))
+    state0 = json.loads((tmp_path / f"execution_state_{day.isoformat()}.json").read_text())
+    published0 = [p.get("entry_time") for p in state0["open_positions"]]
+    assert old in published0
 
 
 def test_early_execution_state_write_after_stable_winner(tmp_path, monkeypatch):

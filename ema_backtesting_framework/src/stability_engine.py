@@ -90,7 +90,7 @@ DAILY_MAX_LOSS_LIMIT = -20000   # intraday discipline (halve your current)
 # -------------------------
 # 🛡️ INSUFFICIENT DATA & WINDOW ADAPTABILITY
 # -------------------------
-STABILITY_MIN_TRADES_FOR_METRICS = 6       # minimum closed trades before any window metric calculation
+STABILITY_MIN_TRADES_FOR_METRICS = 4      # minimum closed trades before any window metric calculation
 STABILITY_WINDOW_ADAPT = True              # adapt window sizes to available trades
 STABILITY_NAN_SCORE_DEFAULT = 0.0          # fallback when score computation yields NaN
 STABILITY_INSUFFICIENT_DATA_STATUS = "OBSERVE"   # status assigned when trade count is insufficient

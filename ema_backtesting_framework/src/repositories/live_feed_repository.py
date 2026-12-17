@@ -21,6 +21,7 @@ from .dhan_repository import DhanRepository, NonRetryableDhanError
 _ENV_FIELDS = {
     "live_feed_mode": ("LIVE_FEED_MODE", str),
     "live_feed_warmup_days": ("LIVE_FEED_WARMUP_DAYS", int),
+    "live_feed_open_max_age_minutes": ("LIVE_FEED_OPEN_MAX_AGE_MINUTES", int),
     "live_feed_feed_mode": ("LIVE_FEED_FEED_MODE", str),
     "live_feed_trigger_tf": ("LIVE_FEED_TRIGGER_TF", str),
     "live_feed_recompute_on": ("LIVE_FEED_RECOMPUTE_ON", str),

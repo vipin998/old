@@ -619,6 +619,14 @@ class BacktestConfig:
     # (or env LIVE_SKIP_PRESETS_ENABLED=false) to run/compare every preset.
     stable_winner_skip_enabled: bool = True
 
+    # live_feed_open_max_age_minutes: open positions older than this many
+    # minutes are NOT published to execution_state in live mode. A newly
+    # promoted winner brings its whole-day simulation with it, so without
+    # this cap the bridge would see (and enter) signals that fired hours
+    # ago. Carried-over positions already published stay until closed.
+    # 0 or negative disables the filter. Env: LIVE_FEED_OPEN_MAX_AGE_MINUTES.
+    live_feed_open_max_age_minutes: int = 10
+
     # Parameter optimization settings
     num_workers: int = 4  # Number of parallel workers for optimization
     param_ranges: dict = field(default_factory=dict)  # Parameter ranges for optimization

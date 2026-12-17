@@ -1,4 +1,5 @@
 import json
+import glob
 import os
 import shutil
 import time
@@ -26,6 +27,11 @@ from src.ui.input_handler import RR_PRESETS, apply_preset_feature_overrides
 def _time_until_close(dt=None) -> float:
     from src.services.ist_timezone import time_until_close
     return time_until_close(dt)
+
+
+# Minimum #1 finishes before the stable-winner skip optimization activates
+# (see _run_all_presets). Overridable via LIVE_SKIP_MIN_FIRSTS.
+STABLE_WINNER_MIN_FIRSTS = 15
 
 
 def _stage_sets():
@@ -288,10 +294,21 @@ class Application(StabilityEngineMixin):
         env_skip = os.getenv("LIVE_SKIP_PRESETS_ENABLED", None)
         if env_skip is not None and str(env_skip).strip() != "":
             skip_enabled = str(env_skip).strip().lower() in ("1", "true", "yes", "on")
+        # Minimum #1 finishes before the skip optimization may freeze the day
+        # on a stable winner. Raised from 2 to 5 so early zero-stat noise
+        # can't lock the session onto a default winner. Env override:
+        # LIVE_SKIP_MIN_FIRSTS.
+        min_firsts = STABLE_WINNER_MIN_FIRSTS
+        env_min = os.getenv("LIVE_SKIP_MIN_FIRSTS", None)
+        if env_min is not None and str(env_min).strip() != "":
+            try:
+                min_firsts = max(1, int(str(env_min).strip()))
+            except ValueError:
+                pass
         skip_presets = set()
         stable_winner = self._get_stable_winner(state_dir)
         stable_key = ""
-        if stable_winner and stable_winner.get("times_first", 0) >= 2:
+        if stable_winner and stable_winner.get("times_first", 0) >= min_firsts:
             stable_key = str(stable_winner.get("preset", ""))
             if stable_key not in RR_PRESETS or stable_key == "6":
                 print(f"  [OPT] Ignoring saved stable winner preset {stable_key}: "
@@ -303,6 +320,17 @@ class Application(StabilityEngineMixin):
             allowed = {stable_key} | runners_up
             skip_presets = {k for k in RR_PRESETS if k not in allowed and k != "6"}
             if skip_presets:
+                # Winner-flip close resolution: presets that currently have
+                # open positions in the execution ledger must keep being
+                # re-run so their trades CSVs stay fresh and carried
+                # positions can be closed by their own rules on a flip.
+                ledger_open = self._ledger_open_presets(state_dir)
+                keep = {k for k in skip_presets if str(k) in ledger_open}
+                if keep:
+                    skip_presets -= keep
+                    print(f"  [OPT] Keeping {len(keep)} preset(s) with open "
+                          f"execution-ledger positions for close resolution: "
+                          f"{sorted(keep)}")
                 print(f"  [OPT] Stable winner preset {stable_key} ({stable_winner.get('times_first',0)}x) "
                       f"- skipping {len(skip_presets)} presets, running {len(RR_PRESETS)-1-len(skip_presets)}")
 
@@ -378,8 +406,30 @@ class Application(StabilityEngineMixin):
                     closed_df = self._closed_trades_df(trades_by_tf, timeframe=None)
 
                 stability_metrics = self._compute_stability_metrics(closed_df)
-                pf = self._safe_float(best.get("profit_factor", 0), 0.0)
                 total_closed_pnl = self._safe_float(stability_metrics.get("total_closed_pnl", 0), 0.0)
+
+                # All-timeframe stats for ranking/display. The best-tf summary
+                # row can show 0 trades while the preset trades actively on
+                # other timeframes (e.g. best_tf=10min with all activity on
+                # 1min). Ranking on best-tf-only zeros degenerates the table
+                # into all-zero tie-breaks and makes the comparison look dead
+                # even when presets are trading. All-tf values keep the
+                # snapshot ranking and the comparison table meaningful.
+                all_tf_closed = self._closed_trades_df(trades_by_tf, timeframe=None)
+                if not all_tf_closed.empty:
+                    pnl_all = pd.to_numeric(all_tf_closed["pnl"], errors="coerce").fillna(0.0)
+                    wins = float((pnl_all > 0).sum())
+                    gross_win = float(pnl_all[pnl_all > 0].sum())
+                    gross_loss = float(abs(pnl_all[pnl_all < 0].sum()))
+                    all_tf_pnl = round(float(pnl_all.sum()), 4)
+                    all_tf_trades_closed = int(len(pnl_all))
+                    all_tf_wr = round(wins / max(all_tf_trades_closed, 1) * 100.0, 2)
+                    all_tf_pf = min(gross_win / gross_loss, PF_CAP) if gross_loss > 0 else 0.0
+                else:
+                    all_tf_pnl = 0.0
+                    all_tf_trades_closed = 0
+                    all_tf_wr = 0.0
+                    all_tf_pf = 0.0
 
                 # Count open positions for this preset
                 open_positions_count = 0
@@ -390,11 +440,11 @@ class Application(StabilityEngineMixin):
                     "preset": key,
                     "label": label,
                     "best_tf": best_tf,
-                    "win_rate_pct": float(best.get("win_rate_pct", 0)),
-                    "total_trades": int(best.get("total_trades", 0)),
-                    "total_pnl": float(best.get("total_pnl", 0)),
+                    "win_rate_pct": all_tf_wr,
+                    "total_trades": all_tf_trades_closed + open_positions_count,
+                    "total_pnl": all_tf_pnl,
                     "total_closed_pnl": total_closed_pnl,
-                    "profit_factor": min(pf, PF_CAP),
+                    "profit_factor": all_tf_pf,
                     "export_dir": export_dir,
                     "_stability_metrics": stability_metrics,
                     "_has_open_positions": open_positions_count > 0,
@@ -437,9 +487,18 @@ class Application(StabilityEngineMixin):
             reverse=True,
         )
 
-        snapshot_winner_key = str(snapshot_ranked[0]["preset"]) if snapshot_ranked else None
+        snapshot_winner = snapshot_ranked[0] if snapshot_ranked else None
+        snapshot_winner_key = str(snapshot_winner["preset"]) if snapshot_winner else None
+        # Zero-stat tie-break wins must not count toward the stable-winner
+        # tally: a preset that "wins" only because every preset has identical
+        # all-zero stats would otherwise lock the day's preset selection.
+        winner_closed_trades = (
+            int(snapshot_winner.get("_stability_metrics", {}).get("closed_trades", 0) or 0)
+            if snapshot_winner else 0
+        )
         win_counts = self._update_preset_winner_history(
-            state_dir, snapshot_winner_key, live_mode
+            state_dir, snapshot_winner_key, live_mode,
+            winner_closed_trades=winner_closed_trades,
         )
 
         for r in snapshot_ranked:
@@ -643,6 +702,20 @@ class Application(StabilityEngineMixin):
         allow_long = bool(getattr(config, "allow_long", True)) if config is not None else True
         allow_short = bool(getattr(config, "allow_short", True)) if config is not None else True
 
+        # Stale-open filter (live mode only): a newly promoted winner brings
+        # its whole-day simulation with it, so open positions whose entry
+        # fired more than live_feed_open_max_age_minutes ago must NOT be
+        # published to the bridge (it would buy hours-old signals at current
+        # prices). Positions carried over from earlier writes are exempt -
+        # they were published when fresh and stay until closed.
+        open_age_cutoff = None
+        if config is not None and not bool(getattr(config, "replay_enabled", False)):
+            max_open_age = int(getattr(config, "live_feed_open_max_age_minutes", 0) or 0)
+            if max_open_age > 0:
+                open_age_cutoff = (
+                    self._now().replace(tzinfo=None) - timedelta(minutes=max_open_age)
+                )
+
         iso_date = day_date.isoformat()
         out_dir = state_dir or base_dir
         os.makedirs(out_dir, exist_ok=True)
@@ -751,9 +824,26 @@ class Application(StabilityEngineMixin):
                             "pattern": _csv_str(t.get("pattern")),
                             "label": label,
                             "best_tf": best_tf,
+                            "preset": str(winner.get("preset", "")),
+                            "export_dir": export_dir,
                         }
 
                         if is_open:
+                            if open_age_cutoff is not None:
+                                # entry_time is IST; compare naive against the
+                                # naive wall-clock cutoff.
+                                ts_str = str(t.get("entry_time") or "").strip().split("+")[0]
+                                try:
+                                    entry_ts = datetime.strptime(ts_str, "%Y-%m-%d %H:%M:%S")
+                                except ValueError:
+                                    entry_ts = None
+                                if entry_ts is not None and entry_ts < open_age_cutoff:
+                                    print(
+                                        f"  [EXEC STATE] Skipping stale open "
+                                        f"{entry_ts} [{label} {best_tf}] - older "
+                                        f"than the live publish window"
+                                    )
+                                    continue
                             pos["stop_loss"] = None
                             pos["target"] = None
                             pos["unrealized_pnl"] = realized
@@ -765,6 +855,8 @@ class Application(StabilityEngineMixin):
                             pos["exit_reason"] = _csv_str(t.get("reason"))
                             pos["realized_pnl"] = realized
                             pos["best_tf"] = best_tf
+                            pos["preset"] = str(winner.get("preset", ""))
+                            pos["export_dir"] = export_dir
                             state["closed_positions"].append(pos)
 
                             if realized > 0:
@@ -788,6 +880,17 @@ class Application(StabilityEngineMixin):
                     sig_rows = sdf[sdf["signal"].astype(int) != 0]
                     for _, row in sig_rows.iterrows():
                         dt = _csv_str(row.get("datetime"))
+                        # Same live publish window as open positions: signals
+                        # fired long ago must not keep appearing in the file.
+                        if open_age_cutoff is not None:
+                            try:
+                                sig_ts = datetime.strptime(
+                                    dt.strip().split("+")[0], "%Y-%m-%d %H:%M:%S"
+                                )
+                            except ValueError:
+                                sig_ts = None
+                            if sig_ts is not None and sig_ts < open_age_cutoff:
+                                continue
                         sig = int(row.get("signal", 0))
                         if sig > 0 and not allow_long:
                             continue
@@ -829,10 +932,99 @@ class Application(StabilityEngineMixin):
             def _pos_key(p):
                 return f"{p.get('entry_time', '')}|{p.get('entry_price', '')}"
 
+            def _trade_id(p):
+                """Logical trade identity that tolerates the small entry-price
+                drift between re-simulations (a trade entered on a forming bar
+                gets a provisional fill price that shifts once the bar
+                finalizes). Same entry_time + preset + best_tf + direction =
+                same trade, regardless of the exact price."""
+                preset = str(p.get("preset") or "").strip()
+                tf = str(p.get("best_tf") or "").strip()
+                direction = str(p.get("direction") or "").strip()
+                if preset and tf and direction:
+                    return f"{p.get('entry_time', '')}|{preset}|{tf}|{direction}"
+                return _pos_key(p)  # legacy positions without preset/tf info
+
+            prev_open_by_trade = {}
+            for p in prev_open:
+                prev_open_by_trade.setdefault(_trade_id(p), p)
+            prev_closed_by_trade = {}
+            for c in prev_closed:
+                prev_closed_by_trade.setdefault(_trade_id(c), c)
+
+            # Price-drift normalization: fresh positions that represent the
+            # same logical trade as an already-published position keep the
+            # ORIGINAL entry price. The option bridge identities positions by
+            # entry_time|entry_price, so this is what makes closes match and
+            # stops the bridge from re-entering the same trade at a drifted
+            # price (the duplicate-entry override problem).
+            for pos_list in (state["open_positions"], state["closed_positions"]):
+                for p in pos_list:
+                    ref = prev_open_by_trade.get(_trade_id(p))
+                    if ref is None:
+                        ref = prev_closed_by_trade.get(_trade_id(p))
+                    if ref is None:
+                        continue
+                    try:
+                        drifted = abs(
+                            float(p.get("entry_price", 0) or 0)
+                            - float(ref.get("entry_price", 0) or 0)
+                        ) >= 0.01
+                    except (TypeError, ValueError):
+                        drifted = False
+                    if drifted:
+                        p["entry_price"] = ref.get("entry_price")
+
             closed_keys = {_pos_key(c) for c in state["closed_positions"]}
             open_keys = {_pos_key(p) for p in state["open_positions"]}
+            # Heal pre-drift-fix duplicates: a position still listed as open
+            # whose logical trade already appears closed (under a drifted
+            # price) is stale - drop it so the bridge can phantom-retire it.
+            closed_trade_ids = {_trade_id(c) for c in prev_closed}
             carried = [p for p in prev_open
-                       if _pos_key(p) not in closed_keys and _pos_key(p) not in open_keys]
+                       if _pos_key(p) not in closed_keys
+                       and _pos_key(p) not in open_keys
+                       and _trade_id(p) not in closed_trade_ids]
+
+            # Winner-flip close resolution: when the stability engine promotes
+            # a different preset/timeframe, positions carried over from the
+            # previous winner must be closed by THEIR OWN rules (the same
+            # max_target_template multi-TP / SL logic their preset sim used),
+            # not left orphaned until EOD. Each carried position is checked
+            # against its own preset's latest trades CSV; if that sim has now
+            # closed the trade, the close is applied here and the new winner's
+            # open positions simply continue the flow.
+            still_open = []
+            for p in carried:
+                close_info = self._resolve_carried_close(
+                    state_dir or out_dir, p)
+                if close_info is None:
+                    still_open.append(p)
+                    continue
+                state["closed_positions"].append({
+                    "direction": p.get("direction", ""),
+                    "quantity": p.get("quantity", 1),
+                    "entry_price": p.get("entry_price"),
+                    "entry_time": p.get("entry_time", ""),
+                    "pattern": p.get("pattern", ""),
+                    "label": p.get("label", ""),
+                    "best_tf": p.get("best_tf", ""),
+                    "preset": p.get("preset", ""),
+                    "export_dir": p.get("export_dir", ""),
+                    "exit_price": close_info["exit_price"],
+                    "exit_time": close_info["exit_time"],
+                    "exit_reason": close_info["exit_reason"],
+                    "realized_pnl": close_info["realized_pnl"],
+                })
+                print(
+                    f"  [EXEC STATE] Winner flip: closed carried position "
+                    f"{_pos_key(p)} [{p.get('label')} {p.get('best_tf')}] "
+                    f"by its own rules -> exit={close_info['exit_time']} "
+                    f"reason={close_info['exit_reason']} "
+                    f"pnl={close_info['realized_pnl']}"
+                )
+            carried = still_open
+
             state["open_positions"] = carried + state["open_positions"]
 
             seen_closed = {_pos_key(c) for c in state["closed_positions"]}
@@ -858,11 +1050,121 @@ class Application(StabilityEngineMixin):
 
         state["realized_pnl"] = round(state["realized_pnl"], 2)
 
+        # Keep signal_info consistent with the actual ledger: total_pnl must
+        # reflect the realized pnl of the published positions, not the
+        # winner's whole-day all-timeframe stat (which counts trades the
+        # ledger never contained and showed stale values all day).
+        if isinstance(state.get("signal_info"), dict):
+            state["signal_info"]["total_pnl"] = state["realized_pnl"]
+            for entry in state.get("executed_signals") or []:
+                entry["total_pnl"] = state["realized_pnl"]
+
         with open(state_path, "w") as f:
             json.dump(state, f, indent=2, default=str)
         if state["closed_positions"] or state["open_positions"]:
             print(f"Saved: {state_path}")
         return state_path
+
+    def _resolve_carried_close(self, session_dir, pos):
+        """Check a carried-open position against its own preset/timeframe
+        trades CSV (latest available iteration) and return the close info
+        when that sim has now closed the trade, else None.
+
+        The per-preset trades CSVs are produced by the same backtest engine
+        that applies the configured exit rules (max_target_template multi-TP
+        levels, dynamic targets, trailing/breakeven), so a close taken from
+        here is exactly the exit the position's own rules dictate.
+        """
+        if not session_dir or not os.path.isdir(session_dir):
+            return None
+        preset = str(pos.get("preset") or "").strip()
+        tf = str(pos.get("best_tf") or "").strip()
+        entry_time = str(pos.get("entry_time") or "").strip()
+        direction = str(pos.get("direction") or "").strip().upper()
+        if not (preset and tf and entry_time):
+            return None
+        try:
+            entry_price = float(pos.get("entry_price"))
+        except (TypeError, ValueError):
+            return None
+
+        # Newest-first scan of every per-iteration preset dir for this
+        # preset key. Later run dirs sort higher (run_HHMMSS[_N]).
+        pattern = os.path.join(session_dir, "run_*", f"live_*preset{preset}_*")
+        for d in sorted(glob.glob(pattern), reverse=True):
+            path = os.path.join(d, f"trades_{tf}.csv")
+            if not os.path.isfile(path):
+                continue
+            try:
+                tdf = pd.read_csv(path, comment="#")
+            except Exception:
+                continue
+            if tdf.empty:
+                continue
+            row = None
+            for _, t in tdf.iterrows():
+                if str(t.get("entry_time") or "").strip() != entry_time:
+                    continue
+                ttype = str(t.get("trade_type") or "").strip().upper()
+                if direction and ttype and ttype != direction:
+                    continue
+                try:
+                    ep = float(t.get("entry_price"))
+                except (TypeError, ValueError):
+                    continue
+                # Generous tolerance: the sim's fill price drifts by a few
+                # points between scans when a trade entered on a forming bar
+                # (provisional close -> finalized close).
+                if abs(ep - entry_price) > 2.0:
+                    continue
+                row = t
+                break
+            if row is None:
+                # The trade is no longer simulated by this preset/tf (the
+                # signal re-evaluated away). Without its own rules there is
+                # nothing to close on - keep it open (EOD square-off).
+                return None
+            exit_time = str(row.get("exit_time") or "").strip()
+            if not exit_time or exit_time.lower() in ("nan", "none", "nat"):
+                return None  # still open in its own sim - carry forward
+            pnl = row.get("pnl")
+            try:
+                realized = round(float(pnl), 2) if pd.notna(pnl) else 0.0
+            except (TypeError, ValueError):
+                realized = 0.0
+            exit_price = row.get("exit_price")
+            try:
+                exit_price = float(exit_price) if pd.notna(exit_price) else None
+            except (TypeError, ValueError):
+                exit_price = None
+            return {
+                "exit_price": exit_price,
+                "exit_time": exit_time,
+                "exit_reason": str(row.get("reason") or "Preset rules"),
+                "realized_pnl": realized,
+            }
+        return None
+
+    def _ledger_open_presets(self, state_dir):
+        """Preset keys that currently have open positions in the session's
+        execution_state ledger. Used to keep those presets running when the
+        stable-winner skip optimization would otherwise freeze their CSVs."""
+        if not state_dir or not os.path.isdir(state_dir):
+            return set()
+        found = set()
+        for sp in sorted(glob.glob(os.path.join(state_dir, "execution_state_*.json"))):
+            try:
+                with open(sp, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+            except Exception:
+                continue
+            if not isinstance(data, dict):
+                continue
+            for p in data.get("open_positions") or []:
+                key = str(p.get("preset") or "").strip()
+                if key:
+                    found.add(key)
+        return found
 
     def _execution_state_date(self, config):
         replay_date = self._config_replay_date(config)
@@ -986,12 +1288,19 @@ class Application(StabilityEngineMixin):
         summary = summary.drop(columns=["_negative_pnl"])
         return summary
 
-    def _update_preset_winner_history(self, base_dir, winner_key, live_mode):
+    def _update_preset_winner_history(self, base_dir, winner_key, live_mode,
+                                      winner_closed_trades: int = 0):
         """Increment a CSV-backed tally of how many scans each preset has been
         ranked #1 today. Returns a dict {preset_key: times_first}. In non-live
         mode the history is not updated (single-shot run) but any existing
         history is still loaded so that the comparison output remains
-        consistent across runs in the same day."""
+        consistent across runs in the same day.
+
+        ``winner_closed_trades`` gates the tally: a #1 finish only counts when
+        the winning preset has at least one closed trade, so all-zero
+        tie-break wins (every preset with identical empty stats) never
+        accumulate a fake stable winner.
+        """
         today = self._date_str()
         hist_path = os.path.join(base_dir, f"preset_winner_history_{today}.csv")
         counts = {}
@@ -1001,7 +1310,7 @@ class Application(StabilityEngineMixin):
                 counts = {str(k): int(v) for k, v in zip(hdf["preset"], hdf["times_first"])}
             except Exception:
                 counts = {}
-        if live_mode and winner_key is not None:
+        if live_mode and winner_key is not None and winner_closed_trades >= 1:
             counts[str(winner_key)] = counts.get(str(winner_key), 0) + 1
             out = pd.DataFrame(
                 [{"preset": k, "times_first": v} for k, v in counts.items()]

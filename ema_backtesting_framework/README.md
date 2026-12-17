@@ -265,3 +265,5 @@ fully closed at the simulated time are visible to the pipeline.
 Environment overrides: `REPLAY_ENABLED`, `REPLAY_DATE`, `REPLAY_MODE`,
 `REPLAY_SPEED`, `REPLAY_STEP_MINUTES`, `REPLAY_START_TIME`,
 `REPLAY_END_TIME`, `REPLAY_FORCE_PAPER`.
+
+ Get-Content .\quick_replay_answers.txt | .\.venv\Scripts\python.exe main.py     

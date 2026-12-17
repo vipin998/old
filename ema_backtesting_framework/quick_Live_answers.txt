@@ -1,0 +1,94 @@
+# ============================================================================
+# Quick-Live answers file (EMA 9/15 Optimizer v13)
+# Usage:  python run_answers.py          (strips '#' lines, feeds the rest)
+# '#' lines are comments. Blank lines ARE answers ("accept default"),
+# so do NOT add extra blank lines for spacing!  python run_answers.py quick_Live_answers.txt
+# ============================================================================
+# [main.py] Run mode: 1 = Backtesting (historical data), 2 = Replay
+1
+# Symbol label (blank = default NIFTY)
+
+# --- Data Source: 2 = Live market feed (WebSocket) ---
+2
+# Warm-up days from history
+10
+# Live feed packet: ticker / quote / full
+full
+# Live feed mode: snapshot / incremental
+incremental
+# Recompute on: bar_close / interval
+bar_close
+# Run until: market_close / manual / HH:MM
+market_close
+# Run plan: single / gradual / optimize
+gradual
+# Trigger timeframe
+1
+# Fast EMA period
+9
+# Slow EMA period
+15
+# Min slope degrees
+5
+# Load optimal parameters from JSON? (blank = no)
+
+# --- Risk/Reward Preset: 0 = run ALL presets, pick best PnL ---
+0
+# Min trades for ranking
+5
+# Allow trades: buy / sell / both
+both
+# Mode: signals / trades / both
+both
+# Quantity
+1
+# Initial capital
+100000
+# Enable max stop limit per timeframe?
+n
+# Load advanced target config from JSON?
+y
+# JSON path (default: config/max_target_template.json)
+max_target_template.json
+# --- Trade Improvement Features ---
+# Enable trailing stop loss?
+n
+# Enable breakeven stop?
+n
+# Enable volume confirmation?
+y
+# Volume SMA period
+20
+# Volume multiplier
+1.2
+# Enable partial take-profit exits?
+n
+# Enable stagnation exit (close trade after N bars)?
+n
+# Enable signal cooldown (min bars between trades)?
+n
+# --- Enhanced Entry Methods (alternative triggers) ---
+# Enable EMA crossover entry (fast crosses slow)?
+y
+# Min fast EMA slope for crossover
+5
+# Enable pullback-to-EMA entry?
+y
+# Max distance from EMA in ATR
+.5
+# Enable breakout entry (break recent range)?
+y
+# Breakout lookback bars
+5
+# Enable pattern-free entry in strong trends?
+y
+# Fast slope strength multiplier
+1.5
+# Allowed pattern-free timeframes (blank = 1min,2min; "all" = any)
+
+# Max price extension from fast EMA in ATR (0 = off)
+1.5
+# Require fast EMA slope to lead slow EMA slope (momentum lead)? [Y/n]
+Y
+# Block any entry patterns? (blank = none, e.g. "Strong Trend")
+
