@@ -83,6 +83,12 @@ class BridgeConfig:
     max_open_positions: int = 3
     max_daily_orders: int = 20
     entry_retry_attempts: int = 3
+    # Skip open_positions whose entry_time is older than this many minutes.
+    # When the framework promotes a new winner mid-session, that winner's
+    # whole-day simulation lands in open_positions at once - without this
+    # guard the bridge would enter hours-old signals at current prices.
+    # 0 or negative disables the filter.
+    max_entry_age_minutes: int = 10
     eod_square_off: bool = True
     eod_square_off_time: str = "15:20"  # IST
 

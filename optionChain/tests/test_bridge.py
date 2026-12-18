@@ -136,6 +136,7 @@ def _cfg(tmp_path, **overrides):
     cfg.dry_run = False
     cfg.poll_seconds = 0.1
     cfg.strike_offset = 0.0   # these tests assert the legacy nearest-strike behaviour
+    cfg.max_entry_age_minutes = 0  # legacy tests use historical entry times
     for key, value in overrides.items():
         setattr(cfg, key, value)
     return cfg
@@ -148,7 +149,9 @@ def _bridge(tmp_path, clock, client=None, scrip=None, **cfg_overrides):
 
 
 def _saved(tmp_path):
-    return json.loads((Path(tmp_path) / "state" / "bridge_state.json").read_text())
+    files = sorted((Path(tmp_path) / "state").glob("bridge_state_*.json"))
+    assert files, "no bridge_state file written"
+    return json.loads(files[-1].read_text())
 
 
 def _buys(client):
@@ -199,6 +202,43 @@ def test_sell_direction_buys_put(tmp_path):
     assert buys[0]["security_id"] == "PE-25650"
     saved = _saved(tmp_path)
     assert saved["positions"][KEY_BUY]["option_type"] == "PE"
+
+
+def test_stale_entries_are_skipped_when_age_guard_on(tmp_path):
+    """A newly promoted winner brings its whole-day open trades at once; with
+    max_entry_age_minutes set, the bridge must not enter signals that fired
+    long ago, while fresh entries still go through."""
+    clock = FixedClock(datetime(2026, 12, 4, 10, 30, tzinfo=IST))
+    client = FakeDhanClient()
+    cfg, bridge = _bridge(tmp_path, clock, client=client,
+                          max_entry_age_minutes=10)
+    _write_state(cfg.execution_state_path, open_positions=[
+        _pos("BUY", entry_time="2026-12-04 09:00:00", entry_price=25600.0),  # 90 min old
+        _pos("SELL", entry_time="2026-12-04 10:25:00", entry_price=25650.0),  # 5 min old
+    ])
+
+    report = bridge.tick()
+    assert report["entered"] == [
+        "2026-12-04 10:25:00|25650.00"
+    ]
+    buys = _buys(client)
+    assert len(buys) == 1
+    # the stale position is not recorded anywhere in the bridge state
+    assert all("09:00:00" not in k for k in _saved(tmp_path)["positions"])
+
+
+def test_stale_entries_allowed_when_age_guard_off(tmp_path):
+    """max_entry_age_minutes <= 0 disables the filter (legacy behaviour)."""
+    clock = FixedClock(datetime(2026, 12, 4, 10, 30, tzinfo=IST))
+    client = FakeDhanClient()
+    cfg, bridge = _bridge(tmp_path, clock, client=client,
+                          max_entry_age_minutes=0)
+    _write_state(cfg.execution_state_path, open_positions=[
+        _pos("BUY", entry_time="2026-12-04 09:00:00", entry_price=25600.0),
+    ])
+
+    report = bridge.tick()
+    assert report["entered"] == ["2026-12-04 09:00:00|25600.00"]
 
 
 def test_strike_offset_buys_itm_call(tmp_path):

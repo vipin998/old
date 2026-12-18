@@ -54,7 +54,7 @@ flowchart TD
     CHECK -- "missing from both lists" --> WAIT[Wait - file mid-rewrite]
     CHECK -- "EOD time reached" --> EOD[EOD square-off SELL]
 
-    KEEP --> SAVE[Save bridge_state.json]
+    KEEP --> SAVE[Save bridge_state_<date>.json]
     EXITED --> SAVE
     NOSELL --> SAVE
     WAIT --> SAVE
@@ -67,7 +67,7 @@ flowchart TD
 ```powershell
 cd C:\Users\ADMIN\Desktop\old\optionChain
 Copy-Item .env.example .env   # then add DHAN_CLIENT_ID / DHAN_ACCESS_TOKEN
-.\.venv\Scripts\python.exe main.py bridge --dry-run        # watch: prints every order it WOULD place
+.\.venv\Scripts\python.exe main.py bridge --dry-run       # watch: prints every order it WOULD place
 .\.venv\Scripts\python.exe main.py bridge --once --dry-run # single scan test
 .\.venv\Scripts\python.exe main.py bridge --live           # REAL orders
 ```
@@ -83,7 +83,7 @@ means the broker auto-squares-off at EOD even if the bridge misses an exit.
 ## Safety built in
 
 - **Dry run by default** — nothing reaches Dhan until you say `--live`
-- **Idempotent across restarts** (`data/bridge_state.json`) — never duplicates an order
+- **Idempotent across restarts** (`data/bridge_state_YYYY-MM-DD.json`) — never duplicates an order
 - **Never creates a short**: checks broker positions before selling
 - Caps: `BRIDGE_MAX_OPEN_POSITIONS=3`, `BRIDGE_MAX_DAILY_ORDERS=20`
 - **EOD auto-square-off** at 15:20 IST; entry retries on failure
@@ -117,7 +117,8 @@ One-off scan against a specific execution_state file:
 python main.py bridge --once --state-file C:\path\to\execution_state_2026-12-04.json
 ```
 
-Bridge state lives in `data/bridge_state.json` so restarts never duplicate orders.
+Bridge state lives in `data/bridge_state_YYYY-MM-DD.json` (one file per trading
+day) so restarts never duplicate orders and each day keeps its own record.
 
 ## Dhan requirements
 

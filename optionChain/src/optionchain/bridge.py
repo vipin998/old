@@ -21,8 +21,9 @@ Safety
 ------
 * ``dry_run`` is ON by default - nothing is sent to Dhan until you set
   ``DRY_RUN=false`` / ``BRIDGE_DRY_RUN=false`` (or pass ``--live``).
-* The bridge state (``data/bridge_state.json``) makes placements idempotent
-  across restarts: an entry/exits is placed at most once per position key.
+* The bridge state (``data/bridge_state_YYYY-MM-DD.json``, one file per
+  date) makes placements idempotent across restarts: an entry/exit is placed
+  at most once per position key, and each trading day starts a fresh file.
 """
 
 from __future__ import annotations
@@ -92,7 +93,7 @@ class LiveOrderBridge:
         )
         self.state_dir = Path(config.state_dir)
         self.state_dir.mkdir(parents=True, exist_ok=True)
-        self.state_path = self.state_dir / "bridge_state.json"
+        self.state_path = self.state_dir / f"bridge_state_{self.clock().date().isoformat()}.json"
         self.state = self._load_state()
 
     # ------------------------------------------------------------------ state
@@ -172,8 +173,10 @@ class LiveOrderBridge:
         }
 
     def _roll_day(self) -> None:
-        """Reset per-day counters and retire positions left open from a
-        previous session (INTRADAY positions are auto-squared by the broker)."""
+        """On a new trading day, retire positions left open from the previous
+        session in the previous day's file (INTRADAY positions are auto-squared
+        by the broker), then start a fresh per-date state file:
+        ``bridge_state_YYYY-MM-DD.json``."""
         today = self.clock().strftime("%Y%m%d")
         if self.state.get("day") == today:
             return
@@ -187,8 +190,13 @@ class LiveOrderBridge:
                     "If the product type is not INTRADAY the real position may "
                     "still exist - check Dhan.", entry.get("key")
                 )
+        # Persist the retirements into the previous day's file before switching.
+        self._save_state()
+        self.state_path = self.state_dir / f"bridge_state_{self.clock().date().isoformat()}.json"
+        self.state = self._load_state()
         self.state["day"] = today
         self.state["daily_orders"] = 0
+        self._save_state()
 
     # --------------------------------------------------------------- helpers
     def _source_path(self) -> Optional[Path]:
@@ -207,6 +215,16 @@ class LiveOrderBridge:
             1 for p in self.state.get("positions", {}).values()
             if p.get("status") == "OPEN"
         )
+
+    def _entry_age_minutes(self, pos: dict):
+        """Age of a position's entry_time in minutes (now - entry_time), or
+        None when the entry_time is missing/unparseable. Assumes IST."""
+        raw = str(pos.get("entry_time") or "").strip().split("+")[0]
+        try:
+            ts = datetime.strptime(raw, "%Y-%m-%d %H:%M:%S").replace(tzinfo=IST)
+        except (TypeError, ValueError):
+            return None
+        return max(0.0, (self.clock() - ts).total_seconds() / 60.0)
 
     def _eod_reached(self) -> bool:
         if not self.cfg.eod_square_off:
@@ -269,13 +287,25 @@ class LiveOrderBridge:
             log.info("Partial execution_state (early write) - processing exits only")
 
         # 1) New entries -> buy options (skipped on partial/early writes so
-        # the bridge only enters from the final ranked winner's state)
+        # the bridge only enters from the final ranked winner's state).
+        # Stale-entry guard: a newly promoted winner brings its whole-day
+        # open trades at once; entries older than max_entry_age_minutes are
+        # skipped so the bridge never buys a signal that fired long ago.
         attempted_now = set()
         if not partial:
             for key in sorted(open_keys):
                 if key not in self.state.get("positions", {}):
+                    pos = open_map[key]
+                    age_min = self._entry_age_minutes(pos)
+                    if (self.cfg.max_entry_age_minutes > 0 and age_min is not None
+                            and age_min > self.cfg.max_entry_age_minutes):
+                        log.info(
+                            "Skipping stale entry %s (age %.0f min > %s min)",
+                            key, age_min, self.cfg.max_entry_age_minutes,
+                        )
+                        continue
                     attempted_now.add(key)
-                    if self._enter(key, open_map[key]):
+                    if self._enter(key, pos):
                         report["entered"].append(key)
 
         # 1b) Retry failed entries (contract resolution and order placement).
