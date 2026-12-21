@@ -669,15 +669,28 @@ class LiveOrderBridge:
         return [str(self.cfg.exports_dir)], "execution_state_*.json"
 
     def _is_relevant(self, changed_path: str, target_name: str) -> bool:
-        """True when a changed path is the execution_state file we care about."""
+        """True when a changed path is the execution_state file we care about.
+
+        Atomic-write awareness: the framework writes state via temp file +
+        ``os.replace``, so ``*.tmp`` files appear next to the real file and
+        must be ignored (they are always incomplete).
+        """
         name = Path(changed_path).name
+        if name.endswith(".tmp"):
+            return False
         if self.cfg.execution_state_path:
             return name == target_name
         return name.startswith("execution_state_") and name.endswith(".json")
 
     def _watch_loop(self, watch_fn=None) -> None:
         """Event-driven loop: react the moment the framework rewrites the
-        execution_state JSON. Falls back to polling on any failure."""
+        execution_state JSON. Falls back to polling on any failure.
+
+        Non-recursive watch: the execution_state file sits at the session
+        root while per-minute run dirs live in subdirectories - watching
+        recursively floods the watcher with ~600 events/min from the preset
+        CSV trees (the preset-overriding disk-flood problem).
+        """
         if watch_fn is None:
             from watchfiles import watch as watch_fn
         watch_dirs, target_name = self._watch_targets()
@@ -687,7 +700,7 @@ class LiveOrderBridge:
             self.tick()  # initial scan - don't wait for the next write
             for changes in watch_fn(
                 *watch_dirs,
-                recursive=True,
+                recursive=False,
                 debounce=max(0, int(self.cfg.watch_debounce_ms)),
                 step=200,
                 yield_on_timeout=False,

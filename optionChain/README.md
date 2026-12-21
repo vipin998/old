@@ -65,7 +65,7 @@ flowchart TD
 ## How to use
 
 ```powershell
-cd C:\Users\ADMIN\Desktop\old\optionChain
+cd C:\Users\ADMIN\old\optionChain
 Copy-Item .env.example .env   # then add DHAN_CLIENT_ID / DHAN_ACCESS_TOKEN
 .\.venv\Scripts\python.exe main.py bridge --dry-run       # watch: prints every order it WOULD place
 .\.venv\Scripts\python.exe main.py bridge --once --dry-run # single scan test
@@ -91,7 +91,7 @@ means the broker auto-squares-off at EOD even if the bridge misses an exit.
 ## Setup details
 
 ```powershell
-cd C:\Users\ADMIN\Desktop\old\optionChain
+cd C:\Users\ADMIN\old\optionChain
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt -r requirements-dev.txt
@@ -102,7 +102,7 @@ python -m pip install -r requirements.txt -r requirements-dev.txt
 ```ini
 DHAN_CLIENT_ID=...
 DHAN_ACCESS_TOKEN=...
-BRIDGE_EXPORTS_DIR=C:\Users\ADMIN\Desktop\old\ema_backtesting_framework\exports
+BRIDGE_EXPORTS_DIR=C:\Users\ADMIN\old\ema_backtesting_framework\exports
 BRIDGE_OPTION_SYMBOL=NIFTY
 BRIDGE_OPTION_EXPIRY=monthly        # weekly | monthly | explicit date (e.g. 11-DEC-2026)
 BRIDGE_OPTION_EXPIRY_MAX_DAYS=45    # monthly: window for the furthest expiry

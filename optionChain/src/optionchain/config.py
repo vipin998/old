@@ -16,7 +16,11 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-DEFAULT_EXPORTS_DIR = r"C:\Users\ADMIN\Desktop\old\ema_backtesting_framework\exports"
+# Both projects live in the same root ("old"), so the framework's exports
+# directory is derived from this file's location instead of a hardcoded path:
+#   <root>/optionChain/src/optionchain/config.py  ->  <root>/ema_backtesting_framework/exports
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+DEFAULT_EXPORTS_DIR = str(_PROJECT_ROOT.parent / "ema_backtesting_framework" / "exports")
 
 
 def _project_root() -> Path:
