@@ -1,0 +1,148 @@
+# ============================================================================
+# Centralized logging configuration (trandFinder)
+#
+# Loaded once at startup by trading_engine.monitoring.logging_config.
+# The file is WATCHED: edits apply while the application is running
+# (no restart needed). An invalid configuration is rejected and the
+# previous working configuration stays active.
+#
+# Priority (highest first):
+#   1. files.*   - individual Python files
+#   2. modules.* - package level
+#   3. logging.default_level (global)
+#
+# An exact file entry overrides its parent module entry, even when the
+# parent module is disabled. Keys use longest-prefix matching and also
+# accept package-relative names ("market_data.feed_client" matches
+# "trading_engine.market_data.feed_client").
+#
+# Levels: DEBUG | INFO | WARNING | ERROR | CRITICAL | OFF
+# Entries accept:
+#   market_data:            { enabled: true, level: DEBUG }
+#   market_data:            DEBUG            (shorthand level)
+#   market_data:            false            (shorthand disabled)
+# ============================================================================
+
+logging:
+  enabled: true
+  default_level: INFO
+
+  # ---- Package-level control ----
+  modules:
+    trading_engine.market_data:
+      enabled: true
+      level: DEBUG
+    trading_engine.strategies:
+      enabled: true
+      level: DEBUG
+    trading_engine.engine:
+      enabled: true
+      level: DEBUG
+    trading_engine.execution:
+      enabled: true
+      level: DEBUG
+    trading_engine.candles:
+      enabled: true
+      level: DEBUG          # per-tick code: keep quiet unless debugging
+    trading_engine.indicators:
+      enabled: true
+      level: DEBUG
+    trading_engine.stability:
+      enabled: true
+      level: DEBUG
+    trading_engine.storage:
+      enabled: true
+      level: DEBUG
+    trading_engine.prompts:
+      enabled: true
+      level: DEBUG
+    trading_engine.config:
+      enabled: true
+      level: DEBUG
+    trading_engine.risk:
+      enabled: true
+      level: DEBUG
+    trading_engine.utils:
+      enabled: true
+      level: DEBUG
+    trading_engine.factories:
+      enabled: true
+      level: DEBUG
+    trading_engine.monitoring:
+      enabled: true
+      level: DEBUG
+    trading_engine.models:
+      enabled: true
+      level: DEBUG
+
+  # ---- Individual file control (overrides the module entry above) ----
+  files:
+    trading_engine.market_data.feed_client:
+      enabled: true
+      level: DEBUG           # WebSocket lifecycle: connect/reconnect detail
+    trading_engine.market_data.dhan_rest:
+      enabled: true
+      level: DEBUG           # REST fetch/retry events
+    trading_engine.engine.live_engine:
+      enabled: true
+      level: DEBUG           # step-by-step flow trace ([flow] ... messages)
+    trading_engine.monitoring.logging_config:
+      enabled: true
+      level: INFO
+    # --- Per-class trace prefixes (file-level always wins over the
+    # --- module/global default; set enabled: false or a higher level
+    # --- to quiet any class):
+    # ---   [feed] feed_client  [dhan] dhan_rest   [repo] live_repository
+    # ---   [store] bar store   [bar] bar builder  [driver] feed driver
+    # ---   [strategy] ema      [dag] indicators   [regime] regime
+    # ---   [backtest] trades   [analyzer] metrics [tf] optimizer
+    # ---   [presets] presets   [stability] ranking
+    # ---   [validate] config   [session] storage  [settings] env loader
+    trading_engine.execution.optimizer:
+      enabled: true
+      level: DEBUG
+    trading_engine.candles.builder:
+      enabled: true
+      level: DEBUG
+    trading_engine.prompts.input:
+      enabled: true
+      level: DEBUG
+
+  # ---- Destinations: independent on/off and level ----
+  outputs:
+    console:
+      enabled: true
+      level: WARNING
+    file:
+      enabled: true
+      level: DEBUG
+      path: logs/application.log
+      max_bytes: 100MB        # rolls over to application.log.1, .2, ... at 10 MB
+      backups: 500             # keep 5 rotated files (oldest overwritten)
+    error_file:
+      enabled: true
+      level: ERROR
+      path: logs/errors.log
+      max_bytes: 50MB
+      backups: 30
+
+  # ---- Async pipeline (live trading: formatting/writing off the hot path) ----
+  queue:
+    max_size: 10000
+    overflow: drop_newest    # drop_newest | drop_oldest
+                             # CRITICAL records are never dropped by
+                             # drop_newest; dropped records are counted
+                             # and reported.
+
+  # ---- Secret redaction (applies to every destination) ----
+  redaction:
+    enabled: true
+    # Optional extra regex patterns (built-ins always active):
+    #   - key=value secrets (token/password/api key/secret/authorization/...)
+    #   - JWT tokens
+    #   - "Bearer ..." authorization values
+    patterns: []
+
+  # ---- Live reload ----
+  reload:
+    interval_sec: 2          # poll interval for config changes; 0 disables

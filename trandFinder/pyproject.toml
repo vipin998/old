@@ -1,0 +1,127 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "trandfinder"
+version = "1.0.0"
+description = "EMA 9/15 live trading engine - a behaviour-preserving extraction of the Quick-Live execution path from the ema_backtesting_framework project."
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "Proprietary" }
+authors = [{ name = "trandFinder" }]
+keywords = ["trading", "nifty", "ema", "dhan", "live-feed", "backtesting"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Financial and Insurance Industry",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Office/Business :: Financial :: Investment",
+]
+dependencies = [
+    "pandas>=2.0.0",
+    "numpy>=1.24.0",
+    "dhanhq>=2.2.0",
+    "PyYAML>=6.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "pytest-cov>=5.0",
+    "ruff>=0.5",
+    "mypy>=1.10",
+    "bandit>=1.7",
+    "pip-audit>=2.7",
+    "pre-commit>=3.5",
+    "build>=1.2",
+]
+
+[project.scripts]
+trandfinder = "trading_engine.main:main"
+trandfinder-answers = "trading_engine.answers:main"
+
+[project.urls]
+Documentation = "https://example.invalid/trandfinder"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+src = ["src", "tests"]
+extend-exclude = ["tests/fixtures"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "W"]
+ignore = [
+    "E501",  # line length: ported legacy code predates the 100-col rule
+    "W605",  # invalid escape sequences in ported legacy regexes (behaviour-preserving)
+]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+
+[tool.mypy]
+python_version = "3.12"
+files = [
+    "src/trading_engine/__init__.py",
+    "src/trading_engine/main.py",
+    "src/trading_engine/__main__.py",
+    "src/trading_engine/answers.py",
+    "src/trading_engine/config/__init__.py",
+    "src/trading_engine/config/settings.py",
+    "src/trading_engine/config/live_config.py",
+    "src/trading_engine/monitoring/__init__.py",
+    "src/trading_engine/monitoring/driver.py",
+    "src/trading_engine/monitoring/logging.py",
+    "src/trading_engine/monitoring/logging_config.py",
+    "src/trading_engine/utils/clock.py",
+    "src/trading_engine/risk/__init__.py",
+    "src/trading_engine/risk/presets.py",
+    "src/trading_engine/prompts/__init__.py",
+    "src/trading_engine/prompts/input.py",
+    "tests",
+]
+# Ported legacy modules (models, execution, market_data, candles, indicators,
+# strategies, stability, storage, utils.timezone/guards/columns/..., engine)
+# are excluded from strict type checking for now: they were extracted
+# verbatim to preserve behaviour and are being typed incrementally
+# (see docs/ARCHITECTURE.md "Type safety"). New code above is fully typed.
+mypy_path = "src"
+check_untyped_defs = false
+ignore_missing_imports = true
+warn_unused_ignores = false
+warn_redundant_casts = false
+show_error_codes = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+markers = [
+    "unit: fast unit tests (no network)",
+    "integration: multi-component tests using recorded data (no network)",
+    "regression: functional-equivalence tests against recorded original outputs",
+    "slow: long-running tests",
+]
+
+[tool.coverage.run]
+source = ["trading_engine"]
+branch = true
+omit = ["src/trading_engine/main.py"]
+
+[tool.coverage.report]
+exclude_also = [
+    "if __name__ == .__main__.:",
+    "if TYPE_CHECKING:",
+    "raise NotImplementedError",
+]
+show_missing = true
+skip_covered = true
+
+[tool.bandit]
+exclude_dirs = ["tests", "docs", "scripts"]
+skips = ["B101", "B110"]  # assert in tests; try/except-pass in ported legacy code

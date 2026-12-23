@@ -1,0 +1,4 @@
+# session_id: f61606226e2f, created: 2026-12-21T11:39:00
+timeframe,trade_id,entry_time,entry_price,quantity,trade_type,exit_time,exit_price,pnl,pnl_pct,mfe,mae,mfe_pct,mae_pct,pattern,reason,breakeven_used,trailing_stop_hit,corrupted,is_warmup,entry_slippage_pct,exit_slippage_pct,total_slippage_pnl
+1min,f616_0052,2026-12-21 10:15:00,25566.8,1,SELL,2026-12-21 10:28:00,25578.781656741165,-11.98,-0.05,15.700000000000728,-13.299999999999272,0.06,-0.05,Strong Trend,Stop loss,False,False,False,False,0.0,0.0,0.0
+1min,f616_0053,2026-12-21 11:41:00,25586.6,1,SELL,2026-12-21 11:47:00,25595.718870991313,-9.12,-0.04,2.0,-10.25,0.01,-0.04,Strong Trend,Stop loss,False,False,False,False,0.0,0.0,0.0

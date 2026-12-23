@@ -1,0 +1,43 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Distribution / packaging
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# Environments & secrets - NEVER commit real credentials
+.env
+.env.local
+.env.sample
+.env.production
+
+# Test / coverage artifacts
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+.benchmarks/
+
+# Session outputs
+exports/
+logs/
+*.log
+replay_full_run.log
+
+# IDE
+.idea/
+.vscode/
+*.swp
+.DS_Store
+
+# Pre-commit
+.pre-commit-config.yaml.local
+
+# Type checking
+.pyre/

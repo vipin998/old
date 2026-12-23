@@ -1,0 +1,64 @@
+# ============================================================================
+# EMA 9/15 Live Trading Engine - declarative TOML configuration example.
+#
+# Alternative to the interactive answers flow (config/quick_Live_answers.txt).
+# Run with:  trandfinder --config config/live.toml
+#
+# Every field maps 1:1 onto a prompt answer of the interactive flow; defaults
+# below reproduce the canonical Quick-Live configuration exactly.
+# ============================================================================
+
+[live]
+symbol = "NIFTY"                 # report label (default NIFTY)
+warmup_days = 10                 # REST history fetched for indicator warm-up
+feed_mode = "full"               # ticker | quote | full (index segment degrades full->quote)
+mode = "incremental"             # snapshot | incremental
+recompute_on = "bar_close"       # bar_close | interval
+recompute_interval_sec = 60      # used when recompute_on = "interval"
+run_until = "market_close"       # market_close | manual | HH:MM
+trigger_tf = "1min"              # 1min | 2min | 3min | 5min | ...
+run_plan = "gradual"             # single | gradual (optimize is not supported live)
+# Optional: pin the warm-up window explicitly (otherwise derived from the
+# current IST date, like the interactive flow).
+# start_date = "2026-12-11"
+# end_date = "2026-12-21"
+
+[strategy]
+fast_ema = 9
+slow_ema = 15
+min_slope_degrees = 5.0
+
+[risk]
+preset = "0"                     # "0" = run ALL presets and pick best PnL
+min_trades = 5
+side = "both"                    # buy | sell | both
+mode = "both"                    # signals | trades | both
+quantity = 1
+capital = 100000.0
+# Advanced target template (path checked relative to the working directory).
+# Unlike the interactive flow, a missing file FAILS LOUDLY here.
+target_config = "config/max_target_template.json"
+
+[improvements]
+trailing_stop = false
+breakeven = false
+volume_filter = true
+volume_sma_period = 20
+volume_multiplier = 1.2
+partial_exits = false
+stagnation = false
+cooldown = false                 # live envelope re-enables a 2-bar cooldown anyway
+
+[entries]
+crossover = true
+crossover_min_slope = 5.0
+pullback = true
+pullback_max_atr = 0.5
+breakout = true
+breakout_lookback = 5
+pattern_free = true
+pattern_free_strength_mult = 1.5
+pattern_free_allowed_timeframes = ["1min", "2min"]
+pattern_free_max_extension_atr = 1.5
+pattern_free_momentum_lead = true
+blocked_patterns = []            # e.g. ["Strong Trend"]

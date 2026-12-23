@@ -1,0 +1,55 @@
+{
+  "description": "Balanced profile: moderate target widening. Pattern conviction up to 1.3x, ATR percentile up to 1.5x, slope up to 1.3x - enough to reward conviction without the aggressive trend-runner stretching. Multi-TP at 1x/1.5x/2x.",
+  "version": "1.0",
+
+  "validation_rules": {
+    "min_target_to_sl_ratio": 1.0,
+    "max_target_to_sl_ratio": 6.0,
+    "require_min_target": false
+  },
+
+  "target_ranges_per_timeframe": {
+    "1min": {"min": null, "max": null, "percentage": null},
+    "2min": {"min": null, "max": null, "percentage": null},
+    "3min": {"min": null, "max": null, "percentage": null},
+    "5min": {"min": null, "max": null, "percentage": null},
+    "10min": {"min": null, "max": null, "percentage": null},
+    "15min": {"min": null, "max": null, "percentage": null},
+    "30min": {"min": null, "max": null, "percentage": null},
+    "1h": {"min": null, "max": null, "percentage": null},
+    "4h": {"min": null, "max": null, "percentage": null},
+    "1d": {"min": null, "max": null, "percentage": null}
+  },
+
+  "conditional_targets": {
+    "Bullish Pin Bar": {"multiplier": 1.3, "description": "30% higher target for bullish pin bars"},
+    "Bullish Engulfing": {"multiplier": 1.3, "description": "30% higher target for bullish engulfing"},
+    "Bullish Big Body": {"multiplier": 1.3, "description": "30% higher target for big body candles"},
+    "Bearish Pin Bar": {"multiplier": 1.3, "description": "30% higher target for bearish pin bars"},
+    "Bearish Engulfing": {"multiplier": 1.3, "description": "30% higher target for bearish engulfing"},
+    "Bearish Big Body": {"multiplier": 1.3, "description": "30% higher target for big body candles"}
+  },
+
+  "multiple_take_profit_levels": {
+    "enabled": true,
+    "levels": [
+      {"level": 1, "percentage": 60, "multiplier": 1.0, "description": "Exit 60% at the (moderately widened) target"},
+      {"level": 2, "percentage": 80, "multiplier": 1.5, "description": "Exit 20% at 1.5x target"},
+      {"level": 3, "percentage": 100, "multiplier": 2.0, "description": "Exit 20% at 2x target"}
+    ]
+  },
+
+  "trailing_target": {
+    "enabled": false,
+    "trail_after_profit_pct": 0.0008,
+    "trail_distance_pct": 0.0003
+  },
+
+  "dynamic_targets": {
+    "enabled": true,
+    "use_atr_multiplier": true,
+    "use_volatility_adjustment": false,
+    "use_slope_adjustment": true,
+    "atr_multiplier_range": {"min": 1.0, "max": 1.5}
+  }
+}

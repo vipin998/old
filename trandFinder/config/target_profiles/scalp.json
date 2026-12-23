@@ -1,0 +1,44 @@
+{
+  "description": "Scalp profile: fixed ATR target, NO widening - fast exits only. For tight/high-WR presets (0.7-1.2 ATR TP). Pattern multipliers and dynamic targets are disabled so the preset's atr_tp_mult is honored exactly.",
+  "version": "1.0",
+
+  "validation_rules": {
+    "min_target_to_sl_ratio": 0.5,
+    "max_target_to_sl_ratio": 6.0,
+    "require_min_target": false
+  },
+
+  "target_ranges_per_timeframe": {
+    "1min": {"min": null, "max": null, "percentage": null},
+    "2min": {"min": null, "max": null, "percentage": null},
+    "3min": {"min": null, "max": null, "percentage": null},
+    "5min": {"min": null, "max": null, "percentage": null},
+    "10min": {"min": null, "max": null, "percentage": null},
+    "15min": {"min": null, "max": null, "percentage": null},
+    "30min": {"min": null, "max": null, "percentage": null},
+    "1h": {"min": null, "max": null, "percentage": null},
+    "4h": {"min": null, "max": null, "percentage": null},
+    "1d": {"min": null, "max": null, "percentage": null}
+  },
+
+  "conditional_targets": {},
+
+  "multiple_take_profit_levels": {
+    "enabled": false,
+    "levels": []
+  },
+
+  "trailing_target": {
+    "enabled": false,
+    "trail_after_profit_pct": 0.0008,
+    "trail_distance_pct": 0.0003
+  },
+
+  "dynamic_targets": {
+    "enabled": false,
+    "use_atr_multiplier": false,
+    "use_volatility_adjustment": false,
+    "use_slope_adjustment": false,
+    "atr_multiplier_range": {"min": 1.0, "max": 1.0}
+  }
+}
