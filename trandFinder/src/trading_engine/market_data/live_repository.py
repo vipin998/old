@@ -41,11 +41,53 @@ _ENV_FIELDS = {
     "live_feed_max_memory_bars": ("LIVE_FEED_MAX_MEMORY_BARS", int),
     "live_chop_veto_max_chop": ("LIVE_CHOP_VETO_MAX", float),
     "live_chop_veto_window": ("LIVE_CHOP_VETO_WINDOW", int),
+    "data_mode": ("DATA_MODE", str),
+    "replay_date": ("REPLAY_DATE", str),
+    "replay_speed": ("REPLAY_SPEED", float),
+    "replay_start_time": ("REPLAY_START_TIME", str),
+    "replay_end_time": ("REPLAY_END_TIME", str),
+    "replay_ticks_file": ("REPLAY_TICKS_FILE", str),
+    "replay_warmup_file": ("REPLAY_WARMUP_FILE", str),
 }
 
 
 def _as_bool(value: str) -> bool:
     return str(value).strip().lower() in ("1", "true", "yes", "y", "on")
+
+
+# Early-entry mode (LIVE + replay): time-based TF minimums instead of the
+# built-in bar-count gates, so morning trends can be ranked and published
+# shortly after the open (1min tradeable by ~09:30 instead of ~10:55).
+# Values are HALF of the original conservative floor (user-requested):
+# floors below ~1-2 bars (10=1, 15=1) cannot contain a completed trade and
+# only un-hide empty ranking rows - harmless, but they add noise, not trades.
+# OFF by default - the built-in gates stay untouched unless EARLY_ENTRY_MODE
+# is set. Opt-in because early samples are noisy: validate on replayed days
+# before using it with the live bridge.
+EARLY_TF_MIN_BARS = {"1": 15, "2": 7, "3": 5, "5": 3, "10": 1, "15": 1}
+
+
+def _parse_tf_min_bars(raw: str) -> dict:
+    """Parse '1=30,5=6' into the tf_min_bars dict; invalid parts are skipped."""
+    bars = {}
+    for part in str(raw).split(","):
+        part = part.strip()
+        if not part or "=" not in part:
+            continue
+        key, val = part.split("=", 1)
+        key = key.strip().lower()
+        if key in ("1d", "d1", "d", "day", "daily"):
+            normalized = "1D"
+        else:
+            try:
+                normalized = str(int(float(key)))
+            except (TypeError, ValueError):
+                continue
+        try:
+            bars[normalized] = max(1, int(val))
+        except (TypeError, ValueError):
+            continue
+    return bars
 
 
 def apply_live_feed_env_overrides(config):
@@ -66,6 +108,23 @@ def apply_live_feed_env_overrides(config):
             updates[field] = value
         except (TypeError, ValueError):
             print(f"  [LIVE-FEED] Ignoring invalid {env_name}={raw!r}")
+
+    # EARLY_ENTRY_MODE=1: relax the TF minimum-bars gate (time-based floor)
+    # and stop the preflight from skipping timeframes - the strategy runs on
+    # every TF from the first minutes, and the stability engine keeps its own
+    # trade-count status rules. Optional EARLY_TF_MIN_BARS overrides the
+    # floor (e.g. '1=15,2=7,5=5').
+    if _as_bool(os.getenv("EARLY_ENTRY_MODE", "")):
+        custom = os.getenv("EARLY_TF_MIN_BARS", "").strip()
+        updates.setdefault(
+            "tf_min_bars",
+            _parse_tf_min_bars(custom) if custom else dict(EARLY_TF_MIN_BARS),
+        )
+        updates.setdefault("tf_skip_on_insufficient_data", False)
+        print(
+            "  [LIVE-FEED] EARLY_ENTRY_MODE=1: relaxed TF minimums "
+            f"{updates['tf_min_bars']} + tf_skip_on_insufficient_data=False"
+        )
     return replace(config, **updates) if updates else config
 
 

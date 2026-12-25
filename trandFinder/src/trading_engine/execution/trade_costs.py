@@ -20,9 +20,14 @@ class TradeCostsMixin:
         """
         instrument = str(getattr(config, "instrument_type", "futures") or "futures").lower()
         if instrument in ("index", "indices"):
+            _log.debug("[costs] effective slippage | instrument=%s -> (0, 0)", instrument)
             return 0.0, 0.0
         pct = float(getattr(config, "slippage_pct", 0.0) or 0.0)
         pts = float(getattr(config, "slippage_points", 0.0) or 0.0)
+        _log.debug(
+            "[costs] effective slippage | instrument=%s pct=%.4f pts=%.4f",
+            instrument, pct, pts,
+        )
         return pct, pts
 
     def _compute_entry_costs(self, entry_price, qty, config):
@@ -35,7 +40,13 @@ class TradeCostsMixin:
         slip = abs(entry_price * slip_pct * qty) + slip_pts * qty
         trade_cost = entry_price * qty * cost_pct
         fixed = fixed_cost if fixed_per_trade else 0.0
-        return slip + trade_cost + fixed, slip, fixed
+        total = slip + trade_cost + fixed
+        _log.debug(
+            "[costs] entry | price=%.2f qty=%d slip=%.4f trade_cost=%.4f "
+            "fixed=%.4f total=%.4f",
+            entry_price, qty, slip, trade_cost, fixed, total,
+        )
+        return total, slip, fixed
 
     def _compute_exit_costs(self, exit_price, qty, config):
         """Compute exit-side costs for one lot. Returns (total, slippage, fixed)."""
@@ -51,4 +62,10 @@ class TradeCostsMixin:
             slip = 0.0
         trade_cost = exit_price * qty * cost_pct
         fixed = fixed_cost if not fixed_per_trade else 0.0
-        return slip + trade_cost + fixed, slip, fixed
+        total = slip + trade_cost + fixed
+        _log.debug(
+            "[costs] exit | price=%.2f qty=%d slip=%.4f trade_cost=%.4f "
+            "fixed=%.4f total=%.4f (slippage_per_exit=%s)",
+            exit_price, qty, slip, trade_cost, fixed, total, slippage_per_exit,
+        )
+        return total, slip, fixed

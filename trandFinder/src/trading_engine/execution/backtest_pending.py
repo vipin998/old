@@ -15,6 +15,10 @@ class BacktestPendingMixin:
         # Cooldown check on confirmation bar
         if ctx.cooldown_enabled and ctx.cooldown_bars > 0 and ctx.bars_since_last_trade < ctx.cooldown_bars:
             sig_time = ctx.pending.get("signal_time", "unknown")
+            _log.debug(
+                "[pending] cooldown expiry | signal=%s bars_since_last=%d/%d",
+                sig_time, ctx.bars_since_last_trade, ctx.cooldown_bars,
+            )
             print(f"  [CONFIRMATION] Signal at {sig_time} expired: "
                   f"cooldown active ({ctx.bars_since_last_trade}/{ctx.cooldown_bars} bars since last trade)")
             ctx.pending = None
@@ -55,6 +59,10 @@ class BacktestPendingMixin:
                             skip_pending = True
             if skip_pending:
                 sig_time = ctx.pending.get("signal_time", "unknown")
+                _log.debug(
+                    "[pending] MTF reject at confirmation | signal=%s sig=%d engine=%s",
+                    sig_time, ctx.pending["sig"], _pending_engine,
+                )
                 print(f"  [CONFIRMATION] Signal at {sig_time} rejected: MTF trend opposed")
                 ctx.pending = None
                 return "continue"
@@ -67,6 +75,10 @@ class BacktestPendingMixin:
             max_bars = 999999
         if ctx.pending["pending_bars"] > max_bars:
             sig_time = ctx.pending.get("signal_time", "unknown")
+            _log.debug(
+                "[pending] timeout expiry | signal=%s pending_bars=%d > %d (timeout=%s)",
+                sig_time, ctx.pending["pending_bars"], max_bars, ctx.confirmation_timeout,
+            )
             print(f"  [CONFIRMATION] Signal at {sig_time} expired: "
                   f"next bar(s) did not breach trigger level (timeout={ctx.confirmation_timeout})")
             ctx.pending = None
@@ -117,10 +129,24 @@ class BacktestPendingMixin:
                     confirmed = True
 
         if not confirmed:
+            _log.debug(
+                "[pending] not confirmed yet | signal=%s mode=%s pending_bars=%d",
+                ctx.pending.get("signal_time", "unknown"),
+                ctx.confirmation_entry_mode, ctx.pending["pending_bars"],
+            )
             return "continue"
 
         direction = TradeType.BUY if ctx.pending["sig"] == 1 else TradeType.SELL
+        _log.debug(
+            "[pending] confirmed | signal=%s bar=%s mode=%s entry=%.2f dir=%s",
+            ctx.pending.get("signal_time", "unknown"), bar.now,
+            ctx.confirmation_entry_mode, entry_price, direction.value,
+        )
         if self._direction_loss_lock_active(ctx.trades, direction, bar.now, config):
+            _log.info(
+                "[pending] loss lock skip | bar=%s direction=%s",
+                bar.now, direction.value,
+            )
             print(f"  [RISK] {direction.value} entry at {bar.now} skipped: "
                   f"same-direction loss lock active")
             ctx.pending = None
@@ -138,6 +164,10 @@ class BacktestPendingMixin:
         _entry_qty = config.quantity
         if ctx.pending.get("transition", False) and ctx.mtf_transition_size > 0:
             _entry_qty = max(1, int(round(config.quantity * ctx.mtf_transition_size)))
+            _log.debug(
+                "[pending] transition half-size | bar=%s qty=%s (%.2fx)",
+                bar.now, _entry_qty, ctx.mtf_transition_size,
+            )
         self._trade_counter += 1
         trade_id = Trade.generate_trade_id(self._session_short, self._trade_counter)
         ctx.open_trade = Trade(

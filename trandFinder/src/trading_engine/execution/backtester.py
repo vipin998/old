@@ -90,15 +90,25 @@ class BacktestService(BacktestSetupMixin, BacktestExitsMixin, BacktestSltpMixin,
             if stale_count > 0:
                 pct = stale_count / len(df) * 100
                 if pct >= threshold_pct:
+                    _backtest_log.error(
+                        "[backtest] lookahead bias detected | col=%s stale=%d/%d (%.1f%% >= %.1f%%)",
+                        col, stale_count, len(df), pct, threshold_pct,
+                    )
                     raise ValueError(
                         f"LOOKAHEAD BIAS DETECTED: '{col}' differs from its lagged value "
                         f"on {stale_count}/{len(df)} bars ({pct:.1f}%). "
                         f"Verify all .resample() calls use closed='right', label='right'."
                     )
+                _backtest_log.debug(
+                    "[backtest] lookahead check | col=%s stale=%d/%d (%.1f%%)",
+                    col, stale_count, len(df), pct,
+                )
                 print(f"  [LOOKAHEAD-CHECK] '{col}': {stale_count}/{len(df)} bars affected ({pct:.1f}% < {threshold_pct}%)")
 
         if all(v == 0 for v in diffs.values()):
-            print(f"  [LOOKAHEAD-CHECK] passed -- no lookahead bias detected in HTF columns")
+            _backtest_log.debug(
+                "[backtest] lookahead check passed | cols=%s", htf_cols)
+            print("  [LOOKAHEAD-CHECK] passed -- no lookahead bias detected in HTF columns")
 
     # ------------------------------------------------------------------
     # helpers
@@ -112,10 +122,18 @@ class BacktestService(BacktestSetupMixin, BacktestExitsMixin, BacktestSltpMixin,
         if data is None or len(data) == 0:
             status = str(getattr(config, "empty_df_result_status", "insufficient_data")
                          or "insufficient_data")
+            _backtest_log.error(
+                "[backtest] empty DataFrame -> abort | status=%s", status)
             raise ValueError(
                 f"[{status}] No data to backtest: received an empty DataFrame. "
                 f"The date range may be too short for this timeframe."
             )
+
+        _backtest_log.debug(
+            "[backtest] run start | bars=%d cols=%s timeframe=%s",
+            len(data), sorted(data.columns),
+            str(getattr(config, "timeframe", "?")),
+        )
 
         # Callers that already generated and validated signals (e.g.
         # TimeframeOptimizer) pass them in so the strategy is not run twice
@@ -123,6 +141,10 @@ class BacktestService(BacktestSetupMixin, BacktestExitsMixin, BacktestSltpMixin,
         if signals is None:
             signals = self.strategy.generate_signals(data, config)
             signals_validated = False
+            _backtest_log.debug(
+                "[backtest] signals generated | rows=%d",
+                len(signals),
+            )
         _partial_summary = signals.attrs.get("_partial_session_summary")
         trades = []
         open_trade = None
@@ -145,6 +167,7 @@ class BacktestService(BacktestSetupMixin, BacktestExitsMixin, BacktestSltpMixin,
             if not (signals.index.is_monotonic_increasing
                     and (signals.index == range(len(signals))).all()
                     and signals.index.is_unique):
+                _backtest_log.debug("[backtest] index reset applied (drop=True)")
                 signals = signals.reset_index(drop=True)
 
         if bool(getattr(config, "index_integrity_check", True)):
@@ -164,6 +187,10 @@ class BacktestService(BacktestSetupMixin, BacktestExitsMixin, BacktestSltpMixin,
         total_bars = len(signals)
         warmup_bars = int(signals.attrs.get("warmup_bars", 0))
         tradeable_bars = total_bars - warmup_bars
+        _backtest_log.debug(
+            "[backtest] bars | total=%d warmup=%d tradeable=%d",
+            total_bars, warmup_bars, tradeable_bars,
+        )
         print(f"  [BARS] total={total_bars}, warmup={warmup_bars}, tradeable={tradeable_bars}")
 
         if _partial_summary:
@@ -184,6 +211,10 @@ class BacktestService(BacktestSetupMixin, BacktestExitsMixin, BacktestSltpMixin,
                     prev_date = cur_date = None
                 if prev_date is not None and cur_date is not None and cur_date != prev_date:
                     if ctx.open_trade is not None:
+                        _backtest_log.debug(
+                            "[backtest] EOD date-change close | bar=%s trade=%s",
+                            ctx.prev_dt, ctx.open_trade.trade_id,
+                        )
                         self._close_open_trade(ctx.open_trade, ctx.prev_dt, ctx.prev_close, "EOD", config)
                         ctx.open_trade = None
                     ctx.pending = None
@@ -200,6 +231,10 @@ class BacktestService(BacktestSetupMixin, BacktestExitsMixin, BacktestSltpMixin,
             # ---- EOD close (session-end based; avoids timestamp fencepost) ----
             # ---- EOD bar.close (session-end based; avoids timestamp fencepost) ----
             if ctx.eod_close and ctx.open_trade is not None and ctx.eod_exit_mask[bar.i]:
+                _backtest_log.debug(
+                    "[backtest] EOD mask close | bar=%s trade=%s",
+                    bar.now, ctx.open_trade.trade_id,
+                )
                 self._close_open_trade(ctx.open_trade, bar.now, bar.close, "EOD", config)
                 ctx.open_trade = None
 
@@ -234,17 +269,31 @@ class BacktestService(BacktestSetupMixin, BacktestExitsMixin, BacktestSltpMixin,
         ctx.live_mode = bool(getattr(config, "today_only", False) or getattr(config, "live_mode", False))
         if ctx.open_trade is not None and config.eod_close and not signals.empty and not ctx.live_mode:
             last = signals.iloc[-1]
+            _backtest_log.debug(
+                "[backtest] end-of-data force close | trade=%s last_bar=%s",
+                ctx.open_trade.trade_id, last["datetime"],
+            )
             self._close_open_trade(ctx.open_trade, last["datetime"], float(last["close"]), "EOD", config)
 
         # ---- Bar count consistency check ----
         if bool(getattr(config, "bar_count_consistency_check", True)):
             bars_processed = len(signals)
             if bars_processed != total_bars:
+                _backtest_log.warning(
+                    "[backtest] bar count mismatch | processed=%d != total=%d",
+                    bars_processed, total_bars,
+                )
                 print(
                     f"  [BARS] ERROR: bars_processed={bars_processed} != total_bars={total_bars}. "
                     f"Possible data corruption or index mismatch."
                 )
 
+        _backtest_log.debug(
+            "[backtest] run done | trades=%d open=%d bars=%d",
+            len(ctx.trades),
+            sum(1 for t in ctx.trades if t.is_open),
+            len(signals),
+        )
         return ctx.trades, signals
 
         return ctx.trades, signals

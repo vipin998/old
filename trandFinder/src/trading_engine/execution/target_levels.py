@@ -17,16 +17,22 @@ class TargetLevelsMixin:
         """Build partial-exit target levels and store on trade.targets."""
         partial = getattr(config, "partial_exits", {})
         if not partial or not partial.get("enabled", False):
+            _log.debug("[targets] partial exits disabled | id=%s", trade.trade_id)
             return
 
         entry = trade.entry_price
         base_sl = trade.stop_loss
         base_tgt = trade.target
         if base_sl is None or base_tgt is None:
+            _log.debug(
+                "[targets] partial exits skipped | id=%s sl=%s tgt=%s",
+                trade.trade_id, base_sl, base_tgt,
+            )
             return
 
         levels = partial.get("levels", [])
         if not levels:
+            _log.debug("[targets] partial exits: no levels defined | id=%s", trade.trade_id)
             return
 
         # compute total risk distance
@@ -69,6 +75,13 @@ class TargetLevelsMixin:
         # update overall target to the first level
         if trade.targets:
             trade.target = trade.targets[0]["price"]
+            _log.debug(
+                "[targets] built %d partial levels | id=%s entry=%.2f sl=%.2f "
+                "levels=%s first_tp=%.2f",
+                len(trade.targets), trade.trade_id, entry, base_sl,
+                [(t["level"], round(t["price"], 2), t["quantity"]) for t in trade.targets],
+                trade.target,
+            )
 
     def _mark_target_hit(self, open_trade, level_label):
         """Mark the specified TP level as hit in open_trade.targets."""
@@ -88,4 +101,10 @@ class TargetLevelsMixin:
     def _apply_partial_exit(self, trade, level, exit_time, exit_price, qty, config):
         total_cost, slip_cost, fixed_cost = self._compute_exit_costs(exit_price, qty, config)
         trade.exit_cost += total_cost
+        _log.debug(
+            "[targets] partial exit | id=%s level=%s price=%.2f qty=%d cost=%.2f "
+            "remaining=%d",
+            trade.trade_id, level, exit_price, qty, total_cost,
+            trade.remaining_quantity - qty,
+        )
         trade.close_partial(exit_price, qty, exit_time, level, slip_cost, fixed_cost)

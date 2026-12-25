@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 import os
 from trading_engine.models import TradeType
+from .backtest_math import _crossed_above, _crossed_below, _is_nan, _safe_round
 
 _log = logging.getLogger(__name__)
 
@@ -37,6 +38,12 @@ class BacktestExitsMixin:
                 if max_extreme > 0:
                     diverged = abs(max_extreme - abs(close_pnl)) / abs(close_pnl) * 100
                     if diverged >= divergence_alert_pct:
+                        _log.warning(
+                            "[exits] path divergence | bar=%s dir=%s mfe=%.2fpts "
+                            "mae=%.2fpts close_pnl=%.2f diverged=%.0f%%",
+                            bar.now, ctx.open_trade.trade_type.value,
+                            mfe_pts, mae_pts, close_pnl, diverged,
+                        )
                         print(f"  [PATH-DIVERGE] Bar {bar.now}: {ctx.open_trade.trade_type.value} "
                               f"MFE={mfe_pts:.2f}pts close-P&L={close_pnl:.2f} "
                               f"MAE={mae_pts:.2f}pts diverged={diverged:.0f}% > {divergence_alert_pct:.0f}%")
@@ -46,6 +53,10 @@ class BacktestExitsMixin:
 
         # 2. Trailing stop loss check (profit-protection)
         if self._check_trailing_stop(ctx.open_trade, bar.low, bar.high, bar.now, ctx.tol):
+            _log.debug(
+                "[exits] trailing stop hit | bar=%s trade=%s exit=%.2f",
+                bar.now, ctx.open_trade.trade_id, ctx.open_trade.exit_price,
+            )
             self._close_open_trade(ctx.open_trade, ctx.open_trade.exit_time, ctx.open_trade.exit_price, ctx.open_trade.reason, config)
             ctx.open_trade = None
             return "continue"
@@ -56,6 +67,11 @@ class BacktestExitsMixin:
             _atr_i = float(ctx.atr_arr[bar.i])
             if not _is_nan(_atr_i) and self._check_atr_trail(
                     ctx.open_trade, bar.low, bar.high, bar.now, _atr_i, ctx.tol):
+                _log.debug(
+                    "[exits] ATR trail hit | bar=%s trade=%s atr=%.2f exit=%.2f",
+                    bar.now, ctx.open_trade.trade_id, _atr_i,
+                    ctx.open_trade.exit_price,
+                )
                 self._close_open_trade(
                     ctx.open_trade, ctx.open_trade.exit_time,
                     ctx.open_trade.exit_price, ctx.open_trade.reason, config)
@@ -72,6 +88,12 @@ class BacktestExitsMixin:
                     if ctx.open_trade.trailing_target_price is None or new_trail > ctx.open_trade.trailing_target_price:
                         ctx.open_trade.trailing_target_price = new_trail
                     if ctx.open_trade.trailing_target_price is not None and _crossed_below(bar.low, ctx.open_trade.trailing_target_price, ctx.tol):
+                        _log.debug(
+                            "[exits] trailing target hit (BUY) | bar=%s trade=%s "
+                            "exit=%.2f",
+                            bar.now, ctx.open_trade.trade_id,
+                            ctx.open_trade.trailing_target_price,
+                        )
                         self._close_open_trade(ctx.open_trade, bar.now, ctx.open_trade.trailing_target_price, "Trailing target", config)
                         ctx.open_trade = None
                         return "continue"
@@ -83,6 +105,12 @@ class BacktestExitsMixin:
                     if ctx.open_trade.trailing_target_price is None or new_trail < ctx.open_trade.trailing_target_price:
                         ctx.open_trade.trailing_target_price = new_trail
                     if ctx.open_trade.trailing_target_price is not None and _crossed_above(bar.high, ctx.open_trade.trailing_target_price, ctx.tol):
+                        _log.debug(
+                            "[exits] trailing target hit (SELL) | bar=%s trade=%s "
+                            "exit=%.2f",
+                            bar.now, ctx.open_trade.trade_id,
+                            ctx.open_trade.trailing_target_price,
+                        )
                         self._close_open_trade(ctx.open_trade, bar.now, ctx.open_trade.trailing_target_price, "Trailing target", config)
                         ctx.open_trade = None
                         return "continue"

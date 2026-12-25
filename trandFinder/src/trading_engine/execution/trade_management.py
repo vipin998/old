@@ -39,6 +39,13 @@ class TradeManagementMixin:
         if be and be.get("enabled", False):
             trade.breakeven_enabled = True
 
+        _log.debug(
+            "[trade] extras | id=%s trailing_target=%s trailing_stop=%s "
+            "breakeven=%s",
+            trade.trade_id, trade.trailing_target_enabled,
+            trade.trailing_stop_enabled, trade.breakeven_enabled,
+        )
+
     def _denan_sl_tp(self, sl, tgt, entry_price, sig, config):
         fallback_pct = float(getattr(config, "fallback_sl_pct", 0.01) or 0.01)
         min_dist = float(getattr(config, "min_sl_distance_points", 5) or 5)
@@ -55,6 +62,10 @@ class TradeManagementMixin:
 
         if sl_nan and entry_price is not None and not _is_nan(entry_price) and entry_price > 0:
             fallback = entry_price * (1 - fallback_pct) if sig == 1 else entry_price * (1 + fallback_pct)
+            _log.warning(
+                "[trade] SL NaN -> fallback | entry=%.2f sig=%d fallback=%.2f (%.2f%%)",
+                entry_price, sig, fallback, fallback_pct * 100,
+            )
             print(
                 f"  [SL-GUARD] SL is NaN. Applying fallback SL at {_safe_round(fallback, True):.2f} "
                 f"({fallback_pct * 100:.1f}% from entry)."
@@ -63,6 +74,10 @@ class TradeManagementMixin:
 
         if tgt_nan and entry_price is not None and not _is_nan(entry_price) and entry_price > 0:
             fallback = entry_price * (1 + fallback_pct * 2) if sig == 1 else entry_price * (1 - fallback_pct * 2)
+            _log.warning(
+                "[trade] target NaN -> fallback | entry=%.2f sig=%d fallback=%.2f (%.2f%%)",
+                entry_price, sig, fallback, fallback_pct * 200,
+            )
             print(
                 f"  [TP-GUARD] Target is NaN. Applying fallback target at {_safe_round(fallback, True):.2f} "
                 f"({fallback_pct * 200:.1f}% from entry)."
@@ -76,6 +91,10 @@ class TradeManagementMixin:
                     widened = entry_price - min_dist
                 else:
                     widened = entry_price + min_dist
+                _log.warning(
+                    "[trade] SL distance %.2f pts < min %.2f pts -> widened to %.2f",
+                    sl_dist, min_dist, widened,
+                )
                 print(
                     f"  [SL-GUARD] SL distance {sl_dist:.2f} pts < min {min_dist} pts. "
                     f"Widened SL to {_safe_round(widened, True):.2f}."
@@ -88,6 +107,10 @@ class TradeManagementMixin:
         sl = getattr(trade, "stop_loss", None)
         tgt = getattr(trade, "target", None)
         if sl is not None and isinstance(sl, float) and math.isnan(sl):
+            _log.critical(
+                "[trade] NaN stop_loss emergency close | id=%s close=%.2f",
+                getattr(trade, 'trade_id', '?'), close,
+            )
             print(
                 f"  [CRITICAL] Trade {getattr(trade, 'trade_id', '?')} has NaN stop_loss. "
                 f"Emergency closed at {close:.2f}."
@@ -95,6 +118,10 @@ class TradeManagementMixin:
             self._close_open_trade(trade, now, close, "NaN SL emergency close", config)
             return True
         if tgt is not None and isinstance(tgt, float) and math.isnan(tgt):
+            _log.critical(
+                "[trade] NaN target emergency close | id=%s close=%.2f",
+                getattr(trade, 'trade_id', '?'), close,
+            )
             print(
                 f"  [CRITICAL] Trade {getattr(trade, 'trade_id', '?')} has NaN target. "
                 f"Emergency closed at {close:.2f}."
@@ -135,8 +162,15 @@ class TradeManagementMixin:
         if streak < max_losses or newest_loss_exit is None:
             return False
         try:
-            return now < newest_loss_exit + timedelta(minutes=lock_minutes)
+            active = now < newest_loss_exit + timedelta(minutes=lock_minutes)
+            _log.debug(
+                "[trade] direction loss lock | dir=%s streak=%d/%d newest_exit=%s "
+                "lock_min=%d active=%s",
+                direction.value, streak, max_losses, newest_loss_exit, lock_minutes, active,
+            )
+            return active
         except Exception:
+            _log.exception("[trade] loss-lock time comparison failed")
             return False
 
     def _close_open_trade(self, trade, exit_time, exit_price, reason, config):
@@ -201,12 +235,22 @@ class TradeManagementMixin:
                 if slippage_per_exit:
                     expected_exit_slip += abs(lot_price * slip_pct * lot_qty) + slip_pts * lot_qty
             if abs(expected_exit_slip - total_exit_slip) > 1e-6:
+                _log.warning(
+                    "[trade] slippage audit mismatch | id=%s recorded=%.4f expected=%.4f",
+                    trade.trade_id, total_exit_slip, expected_exit_slip,
+                )
                 print(
                     f"  [SLIPPAGE-AUDIT] Mismatch for trade {trade.trade_id}: "
                     f"recorded exit slip={total_exit_slip:.4f} vs expected={expected_exit_slip:.4f}"
                 )
 
         if bool(getattr(config, "slippage_log_detailed", True)):
+            _log.debug(
+                "[trade] slippage detail | id=%s entry=%.2f pct=%.4f%% exits=%d lots "
+                "exit_total=%.2f total_pnl=%.2f",
+                trade.trade_id, entry_slip, slip_pct * 100, len(exit_slips),
+                total_exit_slip, trade.total_slippage_pnl,
+            )
             print(f"  [SLIPPAGE] Entry: {entry_slip:.2f} ({slip_pct * 100:.4f}%) | "
                   f"Exits ({len(exit_slips)} lots): {[f'{s:.2f}' for s in exit_slips]} "
                   f"total={total_exit_slip:.2f} | "

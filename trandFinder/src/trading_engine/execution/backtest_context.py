@@ -6,8 +6,11 @@ stay stateless apart from the context.
 """
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from typing import Any, List, Optional
+
+_log = logging.getLogger(__name__)
 
 
 @dataclass
@@ -110,3 +113,19 @@ class BarLoopContext:
         self.regime_valid_arr = None
         self.regime_adx_arr = None
         self.regime_gap_arr = None
+
+    def log_state(self):
+        """DEBUG-dump the effective loop settings (call after _prepare_loop)."""
+        _log.debug(
+            "[loop-ctx] settings | live=%s eod_close=%s eod_mode=%s eod_bars_before_end=%d "
+            "confirm_next=%s confirm_mode=%s confirm_timeout=%s confirm_parity=%s "
+            "exit_resolution=%s loop_style=%s cooldown=%s(%d bars) tol=%.4f use_decimal=%s "
+            "mtf_veto_min=%.2f mtf_neutral_pass=%.2f mtf_transition=%s "
+            "multi_tp_gap=%s max_partial_exits=%d n=%d",
+            self.live_mode, self.eod_close, self.eod_exit_mode, self.eod_bars_before_end,
+            self.confirm_next, self.confirmation_entry_mode, self.confirmation_timeout,
+            self.confirmation_parity, self.exit_resolution, self.loop_style,
+            self.cooldown_enabled, self.cooldown_bars, self.tol, self.use_decimal,
+            self.mtf_veto_min, self.mtf_neutral_pass, self.mtf_transition,
+            self.multi_tp_gap_resolution, self.max_partial_exits_per_bar, self.n,
+        )

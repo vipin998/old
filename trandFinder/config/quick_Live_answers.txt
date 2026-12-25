@@ -93,3 +93,7 @@ y
 Y
 # Block any entry patterns? (blank = none, e.g. "Strong Trend")
 
+# Data mode [LIVE/HISTORICAL] (blank = LIVE)
+
+
+

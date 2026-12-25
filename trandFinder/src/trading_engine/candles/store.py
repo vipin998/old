@@ -60,7 +60,11 @@ class LiveBarStore:
         self._repo = BarMemoryStore(max_bars=max_memory_bars, logger=self._log)
 
         self.bars_path = os.path.join(session_dir, "bars_1m.csv")
-        tick_day = pd.Timestamp.now().strftime("%Y%m%d")
+        # DATA_MODE=HISTORICAL: name the persisted tick file after the replay
+        # date (parity with the live day's ticks_YYYYMMDD.csv). LIVE uses the
+        # wall-clock date as before.
+        replay_day = str(getattr(config, "replay_date", "") or "").replace("-", "")
+        tick_day = replay_day or pd.Timestamp.now().strftime("%Y%m%d")
         self.ticks_path = os.path.join(session_dir, "ticks_%s.csv" % tick_day)
         self.warmup_path = os.path.join(session_dir, "warmup_1m.csv")
 

@@ -2,11 +2,14 @@
 (extracted verbatim from backtester.py)."""
 from __future__ import annotations
 
+import logging
 import math
 
 import numpy as np
 
 from trading_engine.models import TradeType
+
+_log = logging.getLogger(__name__)
 
 def _is_nan(value):
     return value is None or (isinstance(value, (float, np.floating)) and (math.isnan(float(value)) or value != value))
@@ -75,16 +78,31 @@ def _resolve_same_bar_sl_tp(sl_hit, tp_hit, resolution, open_price, sl_level,
     if res == "ohlc_chronological" and open_price is not None:
         dist_sl = abs(float(open_price) - float(sl_level)) if sl_level is not None else float("inf")
         dist_tp = abs(float(open_price) - float(tp_level)) if tp_level is not None else float("inf")
+        _log.debug(
+            "[sltp] same-bar resolution | mode=%s open=%.2f sl=%.2f tp=%.2f "
+            "dist_sl=%.4f dist_tp=%.4f",
+            res, float(open_price), float(sl_level or 0), float(tp_level or 0),
+            dist_sl, dist_tp,
+        )
         if dist_sl < dist_tp:
             return True, False
         else:
             return False, True
 
+    _log.debug(
+        "[sltp] same-bar resolution fell through | mode=%s -> conservative (SL wins)",
+        res,
+    )
     return True, False
 
 def _same_bar_sl_tp_warning(sl_hit, tp_hit, high, low, sl_level, tp_level):
     """Log a warning when both SL and TP are breached on the same bar."""
     if sl_hit and tp_hit:
+        _log.warning(
+            "[sltp] same-bar SL+TP | range=[%.2f-%.2f] sl=%.2f tp=%.2f "
+            "-- stops may be too tight for this timeframe's volatility",
+            low, high, sl_level, tp_level,
+        )
         print(f"  [SAME-BAR SL+TP] Bar range [{low:.2f}-{high:.2f}] spans "
               f"both SL={sl_level:.2f} and TP={tp_level:.2f} -- "
               f"stops may be too tight for this timeframe's volatility.")
@@ -109,8 +127,12 @@ def apply_slippage(price, direction, qty, slippage_pct):
     pct = float(slippage_pct or 0.0)
     d = str(direction).lower()
     if d in ("buy", "long", "1"):
-        return float(price) * (1.0 + pct)
-    return float(price) * (1.0 - pct)
+        fill = float(price) * (1.0 + pct)
+    else:
+        fill = float(price) * (1.0 - pct)
+    _log.debug("[costs] slippage fill | price=%.2f dir=%s pct=%.4f -> %.2f",
+               float(price), d, pct, fill)
+    return fill
 
 def _is_gap_bar(open_price, prev_close, threshold_pct):
     """True if bar.open is >= threshold_pct% away from prev_bar.close (gap up/down)."""
@@ -131,6 +153,11 @@ def _resolve_multi_tp_gap(trade_type, targets_hit, open_price, close, gap_detect
 
     resolution = str(getattr(config, "multi_tp_gap_resolution", "fill_at_first_available") or "fill_at_first_available")
     max_per_bar = int(getattr(config, "max_partial_exits_per_bar", 1) or 1)
+
+    _log.debug(
+        "[sltp] multi-TP resolution | hit=%d gap=%s policy=%s max_per_bar=%d",
+        len(targets_hit), gap_detected, resolution, max_per_bar,
+    )
 
     # Gap-specific resolution: only apply when a gap is detected
     if not gap_detected:

@@ -13,7 +13,7 @@ import itertools
 import logging
 import os
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 from trading_engine.config import Config
 from trading_engine.models import BacktestConfig, TimeFrame
@@ -579,6 +579,45 @@ class InputHandler:
         ).strip()
         blocked_patterns = [part.strip() for part in blocked_raw.split(',') if part.strip()]
 
+        # ---- Data mode: LIVE (default) | HISTORICAL (replay recorded ticks) ----
+        # HISTORICAL runs the exact live pipeline on recorded ticks; set
+        # DATA_MODE / REPLAY_DATE / REPLAY_SPEED via env for non-interactive
+        # runs (the answers file only answers the data-mode prompt).
+        default_data_mode = (os.getenv("DATA_MODE", "") or "LIVE").strip().upper()
+        try:
+            data_mode_raw = input(
+                f'Data mode [LIVE/HISTORICAL] default {default_data_mode}: '
+            ).strip().upper() or default_data_mode
+        except EOFError:
+            data_mode_raw = default_data_mode
+        data_mode = data_mode_raw if data_mode_raw in ("LIVE", "HISTORICAL") else "LIVE"
+
+        replay_date = (os.getenv("REPLAY_DATE", "") or "").strip()
+        replay_speed = 60.0
+        if data_mode == "HISTORICAL":
+            try:
+                replay_date = input(
+                    f'Replay date YYYY-MM-DD (default {replay_date or "today"}): '
+                ).strip() or replay_date
+            except EOFError:
+                pass
+            default_speed = (os.getenv("REPLAY_SPEED", "") or "").strip()
+            try:
+                speed_raw = input(
+                    f'Replay speed (0=instant, 60=60x; default {default_speed or "60"}): '
+                ).strip() or default_speed or "60"
+                replay_speed = float(speed_raw)
+            except (EOFError, ValueError):
+                replay_speed = float(default_speed or "60")
+
+            # The warm-up window must end on the replay date, not wall-clock
+            # today: warm_up() reads cfg.start_date/end_date.
+            replay_d = date.fromisoformat(replay_date) if replay_date else today
+            from_date = (replay_d - timedelta(days=max(0, live_feed_warmup_days))).isoformat()
+            to_date = replay_d.isoformat()
+            print(f'Live feed mode - historical replay: warm-up from {from_date} '
+                  f'to {to_date} | speed={replay_speed:g}x')
+
         print()
 
         cfg = BacktestConfig(
@@ -596,6 +635,9 @@ class InputHandler:
             evaluation_mode=mode,
             data_source='dhan_live_feed' if live_feed_enabled else 'dhan',
             live_feed_enabled=live_feed_enabled,
+            data_mode=data_mode,
+            replay_date=replay_date,
+            replay_speed=replay_speed,
             live_feed_mode=live_feed_mode,
             live_feed_warmup_days=live_feed_warmup_days,
             live_feed_feed_mode=live_feed_feed_mode,

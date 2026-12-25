@@ -174,9 +174,12 @@ class LiveFeedIterationMixin:
             result["elapsed_sec"] = round(time.monotonic() - started, 2)
             logger(f"backtest #{iteration} done in {result['elapsed_sec']}s")
         except Exception as exc:
+            import traceback
+
             result["error"] = str(exc)
             result["elapsed_sec"] = round(time.monotonic() - started, 2)
             logger(f"backtest #{iteration} failed: {exc}")
+            logger(f"backtest #{iteration} traceback:\n{traceback.format_exc()}")
 
         # Prune older run dirs EVERY iteration (not just at session start):
         # without this the session dir grows ~190 runs / ~52,683 files /

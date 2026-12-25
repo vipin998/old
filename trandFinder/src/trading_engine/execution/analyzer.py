@@ -44,8 +44,21 @@ class PerformanceAnalyzer:
         corrupted = [t for t in closed if getattr(t, "corrupted", False)]
         clean = [t for t in closed if not getattr(t, "corrupted", False)]
 
+        _analyzer_log.debug(
+            "[analyzer] input | total=%d open=%d closed=%d corrupted=%d capital=%.2f",
+            len(trades), len(trades) - len(closed), len(closed), len(corrupted),
+            float(initial_capital),
+        )
+        if corrupted:
+            _analyzer_log.warning(
+                "[analyzer] %d corrupted trade(s) excluded from metrics", len(corrupted))
+
         total_trades = len(clean)
         if total_trades == 0:
+            _analyzer_log.info(
+                "[analyzer] zero clean trades | closed=%d corrupted=%d",
+                len(closed), len(corrupted),
+            )
             result = dict(ZERO_TRADE_METRICS)
             result["initial_capital"] = float(initial_capital)
             result["ending_capital"] = float(initial_capital)
@@ -89,6 +102,14 @@ class PerformanceAnalyzer:
         mae_vals = [t.mae for t in clean if t.mae is not None]
         mfe_pct_vals = [t.mfe_pct for t in clean if t.mfe_pct is not None]
         mae_pct_vals = [t.mae_pct for t in clean if t.mae_pct is not None]
+
+        _analyzer_log.debug(
+            "[analyzer] exits breakdown | target=%d trailing_target=%d "
+            "trailing_stop=%d partial=%d breakeven=%d warmup=%d/%d",
+            len(target_hits), len(trailing_target_exits), len(trailing_stop_exits),
+            len(partial_target_exits), len(breakeven_used), warmup_trade_count,
+            total_trades,
+        )
 
         return {
             "initial_capital": float(initial_capital),

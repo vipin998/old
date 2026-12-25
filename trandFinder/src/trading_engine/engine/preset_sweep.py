@@ -24,6 +24,11 @@ from trading_engine.utils.validation import print_validation_summary, validate_c
 
 _log = logging.getLogger(__name__)
 
+# Minimum #1 finishes before the stable-winner skip optimization activates
+# (canonical home of this constant; live_engine re-exports it for
+# ``trading_engine.engine``). Overridable via LIVE_SKIP_MIN_FIRSTS.
+STABLE_WINNER_MIN_FIRSTS = 5
+
 
 class PresetSweepMixin:
     def _run_all_presets(self, base_config, live_mode: bool, per_day_date=None,

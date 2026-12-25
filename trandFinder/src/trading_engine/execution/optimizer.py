@@ -62,6 +62,12 @@ class TimeframeOptimizer(OptimizerTfMixin):
 
         mode = (config.evaluation_mode or "both").lower()
         timeframes = config.selected_timeframes or TimeFrame.optimizer_set()
+        _optimizer_log.debug(
+            "[optimizer] start | mode=%s timeframes=%s export_dir=%s "
+            "start=%s end=%s",
+            mode, [t.value for t in timeframes], export_dir,
+            config.start_date, config.end_date,
+        )
 
         if export_dir:
             os.makedirs(export_dir, exist_ok=True)
@@ -78,6 +84,7 @@ class TimeframeOptimizer(OptimizerTfMixin):
             try:
                 return self.repository.fetch_intraday(config.start_date, config.end_date, 1, config=config)
             except Exception as e:
+                _optimizer_log.warning("[optimizer] fetch 1m failed: %s", e)
                 print(f"  WARN: Failed to fetch 1m data: {e}")
                 return None
 
@@ -85,6 +92,7 @@ class TimeframeOptimizer(OptimizerTfMixin):
             try:
                 return self.repository.fetch_intraday(config.start_date, config.end_date, 60, config=config)
             except Exception as e:
+                _optimizer_log.warning("[optimizer] fetch 1h failed: %s", e)
                 print(f"  WARN: Failed to fetch 1h data: {e}")
                 return None
 
@@ -92,6 +100,7 @@ class TimeframeOptimizer(OptimizerTfMixin):
             try:
                 return self.repository.fetch_daily(config.start_date, config.end_date, config=config)
             except Exception as e:
+                _optimizer_log.warning("[optimizer] fetch 1d failed: %s", e)
                 print(f"  WARN: Failed to fetch 1d data: {e}")
                 return None
 
@@ -113,8 +122,12 @@ class TimeframeOptimizer(OptimizerTfMixin):
                     future, timeout=None, label=f"data-fetch-{name}"
                 )
                 if status == WorkerStatus.WORKER_ERROR:
+                    _optimizer_log.warning(
+                        "[optimizer] data fetch worker %s crashed: %s", name, err_msg)
                     print(f"  WARN: Data fetch worker {name} crashed: {err_msg}")
                 elif status == WorkerStatus.TIMED_OUT:
+                    _optimizer_log.warning(
+                        "[optimizer] data fetch worker %s timed out", name)
                     print(f"  WARN: Data fetch worker {name} timed out")
                 return result
 
@@ -128,6 +141,13 @@ class TimeframeOptimizer(OptimizerTfMixin):
             need_1h = False
         if base_1d is None:
             need_1d = False
+
+        _optimizer_log.debug(
+            "[optimizer] fetched | 1m=%s rows 1h=%s rows 1d=%s rows",
+            None if base_1m is None else len(base_1m),
+            None if base_1h is None else len(base_1h),
+            None if base_1d is None else len(base_1d),
+        )
 
         frames: Dict[str, pd.DataFrame] = {}
         if base_1m is not None:
@@ -150,6 +170,11 @@ class TimeframeOptimizer(OptimizerTfMixin):
 
         for _tf in frames:
             mark_readonly(frames[_tf], config)
+
+        _optimizer_log.debug(
+            "[optimizer] frames ready | %s",
+            {k: len(v) for k, v in frames.items()},
+        )
 
         # ---- Pre-flight TF suitability: skip timeframes the range can't support ----
         # Total market minutes available per source base. A timeframe is only
@@ -201,6 +226,12 @@ class TimeframeOptimizer(OptimizerTfMixin):
             n_down = int((df["_trend"] == -1).sum())
             n_total = n_up + n_down + int((df["_trend"] == 0).sum())
             proportion = max(n_up, n_down) / n_total if n_total > 0 else 0.0
+            _optimizer_log.debug(
+                "[optimizer] MTF trend | label=%s up=%d down=%d neutral=%d "
+                "strength=%.3f mode=%s",
+                label, n_up, n_down, int((df['_trend']==0).sum()), proportion,
+                slope_mode,
+            )
             print(f"    [MTF] {label} trend: up={n_up} down={n_down} neutral={int((df['_trend']==0).sum())} bars "
                   f"(strength={proportion:.0%})")
             result = df[["datetime", "_trend", "_slope"]].rename(
@@ -324,3 +355,41 @@ class TimeframeOptimizer(OptimizerTfMixin):
                 top10 = closed
 
         return summary_df, top10, trades_by_tf
+
+    def best(self, summary_df: pd.DataFrame, config):
+        if summary_df is None or summary_df.empty:
+            _optimizer_log.debug("[optimizer] best: empty summary -> None")
+            return None
+
+        # Exclude timeframes that were skipped by _preset_ok_for_tf (tight-TP filter)
+        usable = summary_df[~summary_df["error"].astype(str).str.contains("skipped", na=False)]
+        if usable.empty:
+            usable = summary_df
+
+        # If high-winrate mode is enabled, try to pick a timeframe meeting target win rate first.
+        if getattr(config, "high_winrate_mode", False):
+            target = float(getattr(config, "target_win_rate_pct", 80.0) or 80.0)
+            if "win_rate_pct" in usable.columns:
+                eligible = usable[usable["win_rate_pct"] >= target]
+                if not eligible.empty:
+                    best_row = eligible.sort_values(["win_rate_pct", "total_trades"], ascending=[False, False]).iloc[0].to_dict()
+                    _optimizer_log.debug(
+                        "[optimizer] best: high-winrate pick | tf=%s wr=%.1f%% "
+                        "(target %.1f%%)",
+                        best_row.get("timeframe"), best_row.get("win_rate_pct"), target,
+                    )
+                    return best_row
+
+        rankable = usable[usable.get("rankable", False) == True]  # noqa: E712 (legacy verbatim)
+        if rankable.empty:
+            rankable = usable
+        if rankable.empty:
+            _optimizer_log.debug("[optimizer] best: no rankable rows -> None")
+            return None
+        best_row = rankable.iloc[0].to_dict()
+        _optimizer_log.debug(
+            "[optimizer] best: rankable pick | tf=%s trades=%s pnl=%s wr=%s%%",
+            best_row.get("timeframe"), best_row.get("total_trades"),
+            best_row.get("total_pnl"), best_row.get("win_rate_pct"),
+        )
+        return best_row

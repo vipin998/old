@@ -23,17 +23,25 @@ class ExitTrailingMixin:
         breakeven_mult).
         """
         if str(engine) == "trend":
-            return (
-                bool(getattr(config, "trend_atr_trail_enabled", True)),
-                float(getattr(config, "trend_trail_atr_mult", 1.3) or 1.3),
-                float(getattr(config, "trend_breakeven_atr", 1.0) or 1.0),
+            enabled = bool(getattr(config, "trend_atr_trail_enabled", True))
+            mult = float(getattr(config, "trend_trail_atr_mult", 1.3) or 1.3)
+            be_mult = float(getattr(config, "trend_breakeven_atr", 1.0) or 1.0)
+            _log.debug(
+                "[trail] ATR settings | engine=trend enabled=%s mult=%.2f be_mult=%.2f",
+                enabled, mult, be_mult,
             )
-        return (
+            return (enabled, mult, be_mult)
+        enabled = (
             bool(getattr(config, "atr_trail_all_engines", False))
-            or bool(getattr(config, "ride_trend_mode", False)),
-            float(getattr(config, "atr_trail_mult_default", 1.5) or 1.5),
-            float(getattr(config, "atr_breakeven_mult_default", 1.0) or 1.0),
+            or bool(getattr(config, "ride_trend_mode", False))
         )
+        mult = float(getattr(config, "atr_trail_mult_default", 1.5) or 1.5)
+        be_mult = float(getattr(config, "atr_breakeven_mult_default", 1.0) or 1.0)
+        _log.debug(
+            "[trail] ATR settings | engine=%s enabled=%s mult=%.2f be_mult=%.2f",
+            engine, enabled, mult, be_mult,
+        )
+        return (enabled, mult, be_mult)
 
     def _update_extreme_prices(self, trade, high, low, config=None):
         """Track highest/lowest price since entry for trailing stops & MFE/MAE."""
@@ -71,6 +79,12 @@ class ExitTrailingMixin:
                     buffer = target_dist * buffer_pct if buffer_pct else 0
                     trade.breakeven_stop_price = trade.entry_price + buffer
                     trade.breakeven_triggered = True
+                    _log.debug(
+                        "[trail] breakeven armed (BUY) | id=%s be=%.2f "
+                        "(profit %.2f >= %.2f needed)",
+                        trade.trade_id, trade.breakeven_stop_price,
+                        current_profit, profit_needed,
+                    )
         else:
             if trade.target is not None and trade.target < trade.entry_price:
                 target_dist = trade.entry_price - trade.target
@@ -80,6 +94,12 @@ class ExitTrailingMixin:
                     buffer = target_dist * buffer_pct if buffer_pct else 0
                     trade.breakeven_stop_price = trade.entry_price - buffer
                     trade.breakeven_triggered = True
+                    _log.debug(
+                        "[trail] breakeven armed (SELL) | id=%s be=%.2f "
+                        "(profit %.2f >= %.2f needed)",
+                        trade.trade_id, trade.breakeven_stop_price,
+                        current_profit, profit_needed,
+                    )
 
         # -- ATR trailing (engine-aware) --
         # Trend-engine trades trail by ATR distance from the best price;
@@ -111,6 +131,10 @@ class ExitTrailingMixin:
                 if (best - entry) >= be_mult * atr:
                     trade.stop_loss = entry
                     trade.atr_breakeven_done = True
+                    _log.debug(
+                        "[trail] ATR breakeven reached (BUY) | id=%s sl=entry %.2f",
+                        trade.trade_id, entry,
+                    )
             new_stop = _safe_round(best - mult * atr, True)
             if trade.atr_breakeven_done and new_stop < entry:
                 new_stop = entry
@@ -121,6 +145,10 @@ class ExitTrailingMixin:
                 # Arm this bar; evaluate hits from the NEXT bar so a wide
                 # activation bar cannot stop the position out with its own
                 # low (parity with the live executor).
+                _log.debug(
+                    "[trail] ATR trail armed (BUY) | id=%s trail=%.2f atr=%.2f",
+                    trade.trade_id, trade.atr_trail_price, atr,
+                )
                 return False
             if _crossed_below(low, trade.atr_trail_price, tol):
                 trade.exit_time = now
@@ -135,6 +163,10 @@ class ExitTrailingMixin:
                 if (entry - best) >= be_mult * atr:
                     trade.stop_loss = entry
                     trade.atr_breakeven_done = True
+                    _log.debug(
+                        "[trail] ATR breakeven reached (SELL) | id=%s sl=entry %.2f",
+                        trade.trade_id, entry,
+                    )
             new_stop = _safe_round(best + mult * atr, True)
             if trade.atr_breakeven_done and new_stop > entry:
                 new_stop = entry
@@ -142,6 +174,10 @@ class ExitTrailingMixin:
             if trade.atr_trail_price is None or new_stop < trade.atr_trail_price:
                 trade.atr_trail_price = new_stop
             if newly_armed:
+                _log.debug(
+                    "[trail] ATR trail armed (SELL) | id=%s trail=%.2f atr=%.2f",
+                    trade.trade_id, trade.atr_trail_price, atr,
+                )
                 return False
             if _crossed_above(high, trade.atr_trail_price, tol):
                 trade.exit_time = now
@@ -167,6 +203,12 @@ class ExitTrailingMixin:
                 new_stop = _safe_round(best - dist, True)
                 if trade.trailing_stop_price is None or new_stop > trade.trailing_stop_price:
                     trade.trailing_stop_price = new_stop
+                    _log.debug(
+                        "[trail] trailing stop raised (BUY) | id=%s trail=%.2f "
+                        "(profit %.2f%% >= %.2f%%)",
+                        trade.trade_id, trade.trailing_stop_price,
+                        profit_pct * 100, trail_after * 100,
+                    )
                 if _crossed_below(low, trade.trailing_stop_price, tol):
                     trade.exit_time = now
                     trade.exit_price = trade.trailing_stop_price
@@ -182,6 +224,12 @@ class ExitTrailingMixin:
                 new_stop = _safe_round(best + dist, True)
                 if trade.trailing_stop_price is None or new_stop < trade.trailing_stop_price:
                     trade.trailing_stop_price = new_stop
+                    _log.debug(
+                        "[trail] trailing stop lowered (SELL) | id=%s trail=%.2f "
+                        "(profit %.2f%% >= %.2f%%)",
+                        trade.trade_id, trade.trailing_stop_price,
+                        profit_pct * 100, trail_after * 100,
+                    )
                 if _crossed_above(high, trade.trailing_stop_price, tol):
                     trade.exit_time = now
                     trade.exit_price = trade.trailing_stop_price

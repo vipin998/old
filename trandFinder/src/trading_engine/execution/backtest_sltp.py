@@ -26,6 +26,14 @@ class BacktestSltpMixin:
             sl_hit = effective_sl is not None and _crossed_below(bar.low, effective_sl, ctx.tol)
             tp_hit = ctx.open_trade.target is not None and _crossed_above(bar.high, ctx.open_trade.target, ctx.tol)
             tp_hit_orig = tp_hit
+            if sl_hit or tp_hit:
+                _log.debug(
+                    "[sltp] BUY check | bar=%s trade=%s low=%.2f high=%.2f "
+                    "sl=%.2f(hit=%s) tp=%s(hit=%s)",
+                    bar.now, ctx.open_trade.trade_id, bar.low, bar.high,
+                    effective_sl if effective_sl is not None else float("nan"), sl_hit,
+                    ctx.open_trade.target if ctx.open_trade.target is not None else "-", tp_hit,
+                )
             if ctx.log_near_miss and not sl_hit and effective_sl is not None:
                 if _near_miss(bar.low, effective_sl, ctx.tol):
                     print(f"  [NEAR-MISS SL] BUY low={bar.low:.2f} sl={effective_sl:.2f} diff={abs(bar.low - effective_sl):.4f}")
@@ -39,12 +47,20 @@ class BacktestSltpMixin:
                 _same_bar_sl_tp_warning(sl_hit, tp_hit, bar.high, bar.low, effective_sl, ctx.open_trade.target)
             if ctx.exit_resolution == "neutral" and sl_hit and tp_hit_orig:
                 mid_price = round((float(effective_sl) + float(ctx.open_trade.target)) / 2, 2)
+                _log.debug(
+                    "[sltp] neutral same-bar exit | bar=%s trade=%s mid=%.2f",
+                    bar.now, ctx.open_trade.trade_id, mid_price,
+                )
                 self._close_open_trade(ctx.open_trade, bar.now, mid_price, "Target+SL (neutral)", config)
                 ctx.open_trade = None
                 return "continue"
             if ctx.exit_resolution == "split" and sl_hit and tp_hit and not ctx.open_trade.targets:
                 tp_qty = max(1, ctx.open_trade.quantity // 2)
                 tp_costs = self._compute_exit_costs(ctx.open_trade.target, tp_qty, config)
+                _log.debug(
+                    "[sltp] split same-bar exit | bar=%s trade=%s tp_qty=%d",
+                    bar.now, ctx.open_trade.trade_id, tp_qty,
+                )
                 ctx.open_trade.close_partial(ctx.open_trade.target, tp_qty, bar.now, "Split-TP",
                                          tp_costs[1], tp_costs[2])
                 ctx.open_trade.target_hit = True
@@ -54,6 +70,10 @@ class BacktestSltpMixin:
                 ctx.open_trade = None
                 return "continue"
             if tp_hit and not ctx.open_trade.targets:
+                _log.debug(
+                    "[sltp] TP exit | bar=%s trade=%s exit=%.2f",
+                    bar.now, ctx.open_trade.trade_id, ctx.open_trade.target,
+                )
                 self._close_open_trade(ctx.open_trade, bar.now, ctx.open_trade.target, "Target", config)
                 ctx.open_trade.target_hit = True
                 ctx.open_trade.target_hit_time = bar.now
@@ -61,6 +81,10 @@ class BacktestSltpMixin:
                 ctx.open_trade = None
                 return "continue"
             if sl_hit:
+                _log.debug(
+                    "[sltp] SL exit | bar=%s trade=%s exit=%.2f",
+                    bar.now, ctx.open_trade.trade_id, effective_sl,
+                )
                 self._close_open_trade(ctx.open_trade, bar.now, effective_sl, "Stop loss", config)
                 ctx.open_trade = None
                 return "continue"
@@ -68,6 +92,14 @@ class BacktestSltpMixin:
             sl_hit = effective_sl is not None and _crossed_above(bar.high, effective_sl, ctx.tol)
             tp_hit = ctx.open_trade.target is not None and _crossed_below(bar.low, ctx.open_trade.target, ctx.tol)
             tp_hit_orig = tp_hit
+            if sl_hit or tp_hit:
+                _log.debug(
+                    "[sltp] SELL check | bar=%s trade=%s low=%.2f high=%.2f "
+                    "sl=%.2f(hit=%s) tp=%s(hit=%s)",
+                    bar.now, ctx.open_trade.trade_id, bar.low, bar.high,
+                    effective_sl if effective_sl is not None else float("nan"), sl_hit,
+                    ctx.open_trade.target if ctx.open_trade.target is not None else "-", tp_hit,
+                )
             if ctx.log_near_miss and not sl_hit and effective_sl is not None:
                 if _near_miss(bar.high, effective_sl, ctx.tol):
                     print(f"  [NEAR-MISS SL] SELL high={bar.high:.2f} sl={effective_sl:.2f} diff={abs(bar.high - effective_sl):.4f}")
@@ -81,12 +113,20 @@ class BacktestSltpMixin:
                 _same_bar_sl_tp_warning(sl_hit, tp_hit, bar.high, bar.low, effective_sl, ctx.open_trade.target)
             if ctx.exit_resolution == "neutral" and sl_hit and tp_hit_orig:
                 mid_price = round((float(effective_sl) + float(ctx.open_trade.target)) / 2, 2)
+                _log.debug(
+                    "[sltp] neutral same-bar exit | bar=%s trade=%s mid=%.2f",
+                    bar.now, ctx.open_trade.trade_id, mid_price,
+                )
                 self._close_open_trade(ctx.open_trade, bar.now, mid_price, "Target+SL (neutral)", config)
                 ctx.open_trade = None
                 return "continue"
             if ctx.exit_resolution == "split" and sl_hit and tp_hit and not ctx.open_trade.targets:
                 tp_qty = max(1, ctx.open_trade.quantity // 2)
                 tp_costs = self._compute_exit_costs(ctx.open_trade.target, tp_qty, config)
+                _log.debug(
+                    "[sltp] split same-bar exit | bar=%s trade=%s tp_qty=%d",
+                    bar.now, ctx.open_trade.trade_id, tp_qty,
+                )
                 ctx.open_trade.close_partial(ctx.open_trade.target, tp_qty, bar.now, "Split-TP",
                                          tp_costs[1], tp_costs[2])
                 ctx.open_trade.target_hit = True
@@ -96,6 +136,10 @@ class BacktestSltpMixin:
                 ctx.open_trade = None
                 return "continue"
             if tp_hit and not ctx.open_trade.targets:
+                _log.debug(
+                    "[sltp] TP exit | bar=%s trade=%s exit=%.2f",
+                    bar.now, ctx.open_trade.trade_id, ctx.open_trade.target,
+                )
                 self._close_open_trade(ctx.open_trade, bar.now, ctx.open_trade.target, "Target", config)
                 ctx.open_trade.target_hit = True
                 ctx.open_trade.target_hit_time = bar.now
@@ -103,6 +147,10 @@ class BacktestSltpMixin:
                 ctx.open_trade = None
                 return "continue"
             if sl_hit:
+                _log.debug(
+                    "[sltp] SL exit | bar=%s trade=%s exit=%.2f",
+                    bar.now, ctx.open_trade.trade_id, effective_sl,
+                )
                 self._close_open_trade(ctx.open_trade, bar.now, effective_sl, "Stop loss", config)
                 ctx.open_trade = None
                 return "continue"
@@ -142,6 +190,12 @@ class BacktestSltpMixin:
                     opener = bar.open_price
                     close_v = ctx.prev_close_actual or 0
                     direction_str = "UP" if bar.open_price > (ctx.prev_close_actual or 0) else "DOWN"
+                    _log.warning(
+                        "[sltp] gap bar multi-TP | bar=%s dir=%s open=%.2f prev_close=%.2f "
+                        "tps=%s resolution=%s",
+                        bar.now, direction_str, opener, close_v, tp_prices,
+                        ctx.multi_tp_gap_resolution,
+                    )
                     print(f"  [GAP-ALERT] Gap {direction_str} bar at {bar.now} | "
                           f"open={opener:.2f} prev_close={close_v:.2f} | "
                           f"Both TPs ({tp_prices}) hit -> "
@@ -153,6 +207,10 @@ class BacktestSltpMixin:
                 )
                 if resolved is not None:
                     gap_resolved = True
+                    _log.debug(
+                        "[sltp] gap resolution applied | bar=%s trade=%s exits=%s",
+                        bar.now, ctx.open_trade.trade_id, resolved,
+                    )
                     for level_label, exit_pr, qty in resolved:
                         if isinstance(level_label, str) and level_label == "GAP_ALL":
                             actual_qty = min(qty, ctx.open_trade.remaining_quantity)
@@ -228,6 +286,12 @@ class BacktestSltpMixin:
             if any_hit and all(t["hit"] for t in ctx.open_trade.targets) and ctx.open_trade.partial_exits:
                 total_qty = sum(pe["quantity"] for pe in ctx.open_trade.partial_exits)
                 weighted_price = sum(pe["exit_price"] * pe["quantity"] for pe in ctx.open_trade.partial_exits) / total_qty if total_qty else bar.close
+                _log.debug(
+                    "[sltp] all partial levels filled | bar=%s trade=%s "
+                    "weighted=%.2f lots=%d",
+                    bar.now, ctx.open_trade.trade_id, weighted_price,
+                    len(ctx.open_trade.partial_exits),
+                )
                 self._close_open_trade(ctx.open_trade, ctx.open_trade.partial_exits[-1]["exit_time"], weighted_price, "Partial targets", config)
                 ctx.open_trade.target_hit = True
                 ctx.open_trade.target_hit_time = ctx.open_trade.exit_time
@@ -244,6 +308,10 @@ class BacktestSltpMixin:
                 stag_bars_cfg = getattr(config, "stagnation_bars_by_tf", {})
                 max_bars = int(stag_bars_cfg.get(tf_val, getattr(config, "stagnation_bars", 5)))
                 if max_bars > 0 and ctx.bars_since_entry >= max_bars:
+                    _log.debug(
+                        "[sltp] stagnation exit | bar=%s trade=%s bars_since_entry=%d >= %d",
+                        bar.now, ctx.open_trade.trade_id, ctx.bars_since_entry, max_bars,
+                    )
                     self._close_open_trade(ctx.open_trade, bar.now, bar.close, "Stagnation exit", config)
                     ctx.open_trade = None
                     return "continue"
@@ -262,6 +330,10 @@ class BacktestSltpMixin:
                     if ctx.htf2_s_arr is not None and ctx.htf2_s_arr[bar.i] >= ctx.mtf_veto_min:
                         flip = True
             if flip:
+                _log.debug(
+                    "[sltp] MTF trend flip exit | bar=%s trade=%s sig_dir=%d",
+                    bar.now, ctx.open_trade.trade_id, sig_dir,
+                )
                 self._close_open_trade(ctx.open_trade, bar.now, bar.close, "MTF trend flip", config)
                 ctx.open_trade = None
                 return "continue"
@@ -276,6 +348,10 @@ class BacktestSltpMixin:
                 _r_dir = int(ctx.regime_dir_arr[bar.i])
                 _sig_dir = 1 if ctx.open_trade.trade_type == TradeType.BUY else -1
                 if _r_dir != 0 and _r_dir != _sig_dir:
+                    _log.debug(
+                        "[sltp] regime flip exit | bar=%s trade=%s regime_dir=%d sig_dir=%d",
+                        bar.now, ctx.open_trade.trade_id, _r_dir, _sig_dir,
+                    )
                     self._close_open_trade(ctx.open_trade, bar.now, bar.close, "Regime flip", config)
                     ctx.open_trade = None
                     return "continue"

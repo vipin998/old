@@ -27,6 +27,7 @@ execution-state ledger publication.
 from __future__ import annotations
 
 import logging
+from datetime import date
 
 from trading_engine.execution.optimizer import TimeframeOptimizer  # noqa: F401  (re-exported via mixins)
 from trading_engine.factories import DependencyContainer
@@ -43,7 +44,7 @@ from .live_feed_iteration import LiveFeedIterationMixin
 from .live_feed_runner import LiveFeedRunnerMixin
 from .output_reporting import OutputReportingMixin
 from .preset_helpers import PresetHelpersMixin
-from .preset_sweep import PresetSweepMixin
+from .preset_sweep import STABLE_WINNER_MIN_FIRSTS, PresetSweepMixin
 from .single_run import SingleRunMixin
 from .sweep_finalize import SweepFinalizeMixin
 from .today_filter import TodayFilterMixin
@@ -51,9 +52,9 @@ from .winner_selection import WinnerSelectionMixin
 
 _log = logging.getLogger(__name__)
 
-# Minimum #1 finishes before the stable-winner skip optimization activates
-# (see PresetSweepMixin._run_all_presets). Overridable via LIVE_SKIP_MIN_FIRSTS.
-STABLE_WINNER_MIN_FIRSTS = 15
+# Re-exported from .preset_sweep (canonical home), where the stable-winner
+# skip optimization actually reads it. Kept importable from this module for
+# backward compatibility (see trading_engine.engine.__init__).
 
 
 def _stage_sets():
@@ -85,6 +86,29 @@ class Application(
         self.container = DependencyContainer()
         self.input_handler = InputHandler()
         self._clock = RealClock()
+
+    def _make_clock(self, config):
+        """RealClock for LIVE; ReplayClock for HISTORICAL (same interface).
+
+        The live flow only calls now()/today() — swapping the clock changes
+        timestamps (session dirs, today-filters, deadlines), never logic.
+        """
+        if str(getattr(config, "data_mode", "LIVE") or "LIVE").upper() == "HISTORICAL":
+            from trading_engine.utils.clock import ReplayClock
+
+            replay_date = str(getattr(config, "replay_date", "") or "").strip()
+            session_date = (
+                date.fromisoformat(replay_date) if replay_date else self._today()
+            )
+            speed_raw = getattr(config, "replay_speed", None)
+            speed = 60.0 if speed_raw is None else float(speed_raw)  # 0 = instant
+            return ReplayClock(
+                session_date=session_date,
+                start_time=getattr(config, "replay_start_time", "") or "09:15",
+                speed=speed,
+                end_time=getattr(config, "replay_end_time", "") or None,
+            )
+        return RealClock()
 
     def _now(self):
         return self._clock.now()

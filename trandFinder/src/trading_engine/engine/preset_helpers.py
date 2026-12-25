@@ -69,6 +69,7 @@ class PresetHelpersMixin:
                     _log.debug(
                         "[flow] sweep: clone probe failed for preset %s (%s)", _k, _exc)
                     _seen_cfg[_k] = None  # sentinel: never matches anything
+        return _clone_of
 
     def _run_preset_row(self, key, label, desc, p_sl, p_tp, p_rr, p_use_atr, p_high_wr,
                         optimizer, base_config, live_mode, per_day_date,
@@ -125,6 +126,29 @@ class PresetHelpersMixin:
             _log.debug("[flow] sweep: preset %s optimize FAILED: %s", key, e)
             print(f"  ERROR preset [{key}]: {e}")
             return None
+
+        # Historical-window edge snapshot: BEFORE the today-filter mutates
+        # trades_by_tf, compute stability metrics over the full simulated
+        # window (warmup days + today). On a trending day today's trades stay
+        # open (no closes), so the today-only metrics read insufficient_data;
+        # the history window still carries real closed trades that prove
+        # whether this preset has an edge. Used by _preset_health_status for
+        # the "historical edge + open profit" ACTIVE promotion.
+        history_metrics = {}
+        if live_mode:
+            history_closed = self._closed_trades_df(trades_by_tf, timeframe=None)
+            history_metrics = self._compute_stability_metrics(history_closed)
+            _log.debug(
+                "[flow] sweep: preset %s history window | closed=%d pf20=%.2f "
+                "exp20=%.2f streak=%d insufficient=%s",
+                key,
+                history_metrics.get("closed_trades", 0),
+                history_metrics.get("pf_20", 0.0),
+                history_metrics.get("expectancy_20", 0.0),
+                history_metrics.get("loss_streak", 0),
+                history_metrics.get("_insufficient_data", True),
+            )
+
         if live_mode or per_day_date is not None:
             self._filter_to_today(export_dir, trades_by_tf, target_date=per_day_date, config=cfg)
             summary_df = self._recompute_summary_after_today_filter(summary_df, trades_by_tf, cfg)
@@ -185,8 +209,17 @@ class PresetHelpersMixin:
 
             # Count open positions for this preset
             open_positions_count = 0
+            open_unrealized_pnl = 0.0
             if live_mode and not preset_open.empty:
                 open_positions_count = len(preset_open)
+                # Mark open positions to market so total_pnl reflects the
+                # live trend instead of reading 0 while profitable positions
+                # are still open. total_closed_pnl stays realized-only.
+                open_unrealized_pnl = float(
+                    pd.to_numeric(preset_open["unrealized_pnl"], errors="coerce")
+                    .fillna(0.0)
+                    .sum()
+                )
 
             results.append({
                 "preset": key,
@@ -194,12 +227,15 @@ class PresetHelpersMixin:
                 "best_tf": best_tf,
                 "win_rate_pct": all_tf_wr,
                 "total_trades": all_tf_trades_closed + open_positions_count,
-                "total_pnl": all_tf_pnl,
+                "total_pnl": round(all_tf_pnl + open_unrealized_pnl, 4),
                 "total_closed_pnl": total_closed_pnl,
                 "profit_factor": all_tf_pf,
                 "export_dir": export_dir,
                 "_stability_metrics": stability_metrics,
+                "_history_metrics": history_metrics,
                 "_has_open_positions": open_positions_count > 0,
+                "open_positions": open_positions_count,
+                "open_unrealized_pnl": round(open_unrealized_pnl, 2),
             })
 
             # Fast path for the live option bridge: publish the stable

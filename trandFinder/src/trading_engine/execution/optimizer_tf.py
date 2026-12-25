@@ -67,7 +67,8 @@ class OptimizerTfMixin:
                 self.strategy_factory.create(getattr(config, "strategy_type", None)),
                 "min_bars_required", None,
             )
-        except Exception:
+        except Exception as exc:
+            _log.debug("[tf] strategy min_bars_required unavailable: %s", exc)
             _min_bars_fn = None
 
         def _strategy_min_bars(tf_obj) -> int:
@@ -115,9 +116,20 @@ class OptimizerTfMixin:
                 if getattr(config, "use_atr", False):
                     sl = max(float(getattr(config, "atr_sl_mult", 1.0)), 0.1)
                     tp = float(getattr(config, "atr_tp_mult", 1.0))
-                    return (tp / sl) >= 1.5
+                    ok = (tp / sl) >= 1.5
+                    _log.debug(
+                        "[tf] preset suitability | tf=%s atr tp/sl=%.2f ok=%s",
+                        tf_name, tp / sl, ok,
+                    )
+                    return ok
                 else:
-                    return float(getattr(config, "risk_reward_ratio", 1.0)) >= 1.5
+                    rr = float(getattr(config, "risk_reward_ratio", 1.0))
+                    ok = rr >= 1.5
+                    _log.debug(
+                        "[tf] preset suitability | tf=%s rr=%.2f ok=%s",
+                        tf_name, rr, ok,
+                    )
+                    return ok
             return True
 
         rows: List[Dict] = []
@@ -153,6 +165,10 @@ class OptimizerTfMixin:
                     if bool(getattr(config, "tf_fallback_enabled", False)):
                         fallback = _fallback_tf(tf_name)
                     if fallback is not None:
+                        _log.info(
+                            "[tf] %s unavailable -> fallback %s",
+                            tf_name, fallback,
+                        )
                         print(f"  [TF-FALLBACK] {tf_name} not available for this range, "
                               f"using {fallback} instead.")
                         data = defensive_copy(frames[fallback], config)
@@ -182,6 +198,10 @@ class OptimizerTfMixin:
                 if anchor is not None:
                     data = data.sort_values("datetime").reset_index(drop=True)
                     merge_dir = str(getattr(cfg, "mtf_merge_asof_direction", "backward") or "backward")
+                    _log.debug(
+                        "[tf] %s: merging primary anchor | anchor_rows=%d direction=%s",
+                        tf_name, len(anchor), merge_dir,
+                    )
                     # Normalize both merge keys to the same datetime dtype:
                     # target frames and anchors can originate from different
                     # sources (live store vs REST intraday vs REST daily) with
@@ -219,6 +239,10 @@ class OptimizerTfMixin:
                         if lag > 0:
                             htf_cols = [c for c in data.columns
                                         if c.startswith("htf") or c.startswith("htf2")]
+                            _log.debug(
+                                "[tf] %s: applying HTF lag | lag=%d cols=%s",
+                                tf_name, lag, htf_cols,
+                            )
                             for col in htf_cols:
                                 data[col] = data[col].shift(lag)
                             data["htf_trend"] = data["htf_trend"].fillna(0).astype(int)
@@ -241,11 +265,20 @@ class OptimizerTfMixin:
                                   "1h": 60, "4h": 240, "1d": 1440}
                     interval = tf_minutes.get(tf_name, 1)
                     data = identify_forming_bars(data, interval, config=cfg)
+                    forming = int(data["forming_bar"].sum()) if "forming_bar" in data.columns else -1
+                    _log.debug(
+                        "[tf] %s: forming-bar exclusion | interval=%d forming=%s",
+                        tf_name, interval, forming,
+                    )
 
                 signals_df = strategy.generate_signals(data, cfg)
                 buy_signals = int((signals_df["signal"] == 1).sum())
                 sell_signals = int((signals_df["signal"] == -1).sum())
                 total_signals = int((signals_df["signal"] != 0).sum())
+                _log.debug(
+                    "[tf] %s: signals | buy=%d sell=%d total=%d rows=%d",
+                    tf_name, buy_signals, sell_signals, total_signals, len(signals_df),
+                )
 
                 if export_dir and export_signals:
                     _export_signals = signals_df
@@ -303,6 +336,9 @@ class OptimizerTfMixin:
                     )
 
             except Exception as exc:
+                _log.error(
+                    "[tf] %s: FAILED: %s", tf_name, exc, exc_info=True,
+                )
                 rows.append({
                     "timeframe": tf_name,
                     "candles": 0,
@@ -318,4 +354,8 @@ class OptimizerTfMixin:
                     "error": str(exc),
                 })
 
+        _log.debug(
+            "[tf] sweep done | rows=%d timeframes_with_trades=%d",
+            len(rows), len(trades_by_tf),
+        )
         return rows, trades_by_tf, all_trades_frames

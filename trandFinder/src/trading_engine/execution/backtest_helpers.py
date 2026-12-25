@@ -65,6 +65,10 @@ def _tf_min_bars(config, tf_minutes) -> int:
                 try:
                     table[minutes] = max(1, int(val))
                 except (TypeError, ValueError):
+                    _log.debug(
+                        "[helpers] tf_min_bars: ignoring bad override key=%s val=%s",
+                        key, val,
+                    )
                     continue
     if tf_minutes in table:
         return int(table[tf_minutes])
@@ -140,6 +144,10 @@ def _build_eod_exit_mask(dt_arr, n, eod_exit_mode, eod_bars_before_end,
     exit_i = (n - 1) - eod_bars_before_end
     if 0 <= exit_i < n:
         mask[exit_i] = True
+    _log.debug(
+        "[eod] exit mask | mode=%s n=%d bars_before_end=%d marked=%d",
+        eod_exit_mode, n, eod_bars_before_end, int(mask.sum()),
+    )
     return mask
 
 def _expected_bars_per_session_from_times(session_open_time, session_close_time, tf_minutes):
@@ -187,7 +195,17 @@ def _validate_session_bar_counts(dt_arr, expected):
         return
     diff_pct = abs(median - expected) / expected * 100.0
     if diff_pct > 5.0:
+        _log.warning(
+            "[eod] session bar-count mismatch | median=%d bars/session "
+            "expected=%d (%.1f%% off) -- session detection may be wrong",
+            median, expected, diff_pct,
+        )
         print(f"  [EOD] Session bar-count validation: median={median} bars/session "
               f"vs expected={expected} ({diff_pct:.1f}% off) -- session detection "
               f"may be wrong")
+    else:
+        _log.debug(
+            "[eod] session bar-count ok | median=%d expected=%d (%.1f%% off)",
+            median, expected, diff_pct,
+        )
 

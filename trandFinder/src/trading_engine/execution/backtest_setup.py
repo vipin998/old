@@ -26,6 +26,10 @@ _log = logging.getLogger(__name__)
 class BacktestSetupMixin:
     def _prepare_loop(self, signals, config, total_bars, warmup_bars, tradeable_bars):
         ctx = BarLoopContext()
+        _log.debug(
+            "[setup] prepare loop | bars=%d warmup=%d tradeable=%d cols=%s",
+            total_bars, warmup_bars, tradeable_bars, sorted(signals.columns),
+        )
 
         if warmup_bars > 0 and bool(getattr(config, "warmup_enforcement_enabled", True)):
             min_trade = int(getattr(config, "warmup_min_trade_bars", 100))
@@ -46,6 +50,10 @@ class BacktestSetupMixin:
                 else:
                     raise ValueError(msg)
             else:
+                _log.debug(
+                    "[setup] warmup ok | warmup=%d tradeable=%d min=%d",
+                    warmup_bars, tradeable_bars, min_trade,
+                )
                 print(f"  [WARMUP] {warmup_bars} warm-up bars -> {tradeable_bars} trade bars "
                       f"(min required: {min_trade})")
 
@@ -78,6 +86,10 @@ class BacktestSetupMixin:
             tf_str = str(getattr(config, "timeframe", ""))
             if tf_str in cooldown_bars_by_tf:
                 ctx.cooldown_bars = int(cooldown_bars_by_tf[tf_str])
+                _log.debug(
+                    "[setup] cooldown per-TF override | tf=%s bars=%d",
+                    tf_str, ctx.cooldown_bars,
+                )
 
         ctx.pending = None
         ctx.bars_since_entry = 0
@@ -178,6 +190,14 @@ class BacktestSetupMixin:
         else:
             ctx.iter = enumerate(signals.iterrows())
 
+        _log.debug(
+            "[setup] loop ready | style=%s has_signal=%s has_entry=%s has_sl=%s "
+            "has_tgt=%s has_htf=%s has_htf2=%s has_regime=%s has_atr=%s eod_marked=%s",
+            ctx.loop_style, ctx.has_signal, ctx.has_entry, ctx.has_sl,
+            ctx.has_tgt, ctx.has_htf, ctx.has_htf2, ctx.has_regime,
+            ctx.has_atr_col, bool(ctx.eod_exit_mask.any()) if ctx.eod_exit_mask is not None else False,
+        )
+        ctx.log_state()
         return ctx
 
     def _read_bar(self, ctx, _i, _iter_val):

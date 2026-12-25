@@ -33,6 +33,31 @@ from trading_engine.utils.validation import print_validation_summary, validate_c
 _log = logging.getLogger(__name__)
 
 
+class _ReplayBarBuilder:
+    """HISTORICAL-only facade over :class:`LiveBarBuilder`.
+
+    ``LiveFeedDriver`` calls ``flush_expired()`` with no arguments, which
+    reads the wall clock. During a replay the wall clock is unrelated to the
+    simulated session, so this facade delegates ``flush_expired()`` with the
+    replay clock's time instead. Every other attribute/method (``on_tick``,
+    ``stats``, counters, ...) forwards to the wrapped builder unchanged.
+    """
+
+    def __init__(self, builder, clock):
+        self._builder = builder
+        self._clock = clock
+
+    def on_tick(self, tick):
+        return self._builder.on_tick(tick)
+
+    def flush_expired(self, now=None):
+        effective = self._clock.now() if now is None else now
+        return self._builder.flush_expired(effective)
+
+    def __getattr__(self, name):
+        return getattr(self._builder, name)
+
+
 class LiveFeedRunnerMixin:
     def run_live_feed_backtest(self, config, _validated: bool = False):
         from trading_engine.market_data import (
@@ -41,6 +66,21 @@ class LiveFeedRunnerMixin:
         from trading_engine.utils.timezone import is_trading_day, ist_today
 
         config = apply_live_feed_env_overrides(config)
+        # DATA_MODE=HISTORICAL: swap the clock BEFORE anything touches dates,
+        # then clamp the warm-up window to the replay date (warm_up() reads
+        # cfg.start_date/end_date - the data path itself is unchanged).
+        self._clock = self._make_clock(config)
+        data_mode = str(getattr(config, "data_mode", "LIVE") or "LIVE").upper()
+        if data_mode == "HISTORICAL":
+            replay_d = self._today()  # replay clock's date
+            if str(getattr(config, "end_date", "") or "") > replay_d.isoformat():
+                config = replace(config, end_date=replay_d.isoformat())
+            want_start = (
+                replay_d
+                - timedelta(days=max(0, int(getattr(config, "live_feed_warmup_days", 10) or 10)))
+            ).isoformat()
+            if str(getattr(config, "start_date", "") or "") > want_start:
+                config = replace(config, start_date=want_start)
         # Keep start_date aligned with the effective warm-up window so the
         # LIVE_FEED_WARMUP_DAYS env override (applied above) actually
         # controls the live warm-up fetch: warm_up() reads cfg.start_date,
@@ -77,14 +117,21 @@ class LiveFeedRunnerMixin:
         )
         # Session outputs resolve against the project root (like the .env,
         # logs and answers-file lookups), so the location is independent of
-        # the working directory the engine was launched from.
-        session_dir = str(
-            _project_root() / "exports" / f"live_feed_{ist_today().strftime('%Y%m%d')}"
-        )
+        # the working directory the engine was launched from. HISTORICAL
+        # sessions use a replay_<date> root: identical internal layout, but
+        # the optionChain bridge only scans live_feed_* folders, so replay
+        # execution state can never trigger real orders.
+        if data_mode == "HISTORICAL":
+            session_dir = str(_project_root() / "exports" / f"replay_{self._date_str()}")
+        else:
+            session_dir = str(
+                _project_root() / "exports" / f"live_feed_{ist_today().strftime('%Y%m%d')}"
+            )
         # Trace ID for this whole session: every log record emitted from now
         # (and from threads created inside this scope, e.g. the feed client)
         # carries it; each backtest iteration narrows it further (#<n>).
-        session_trace_id = f"live_{self._date_str()}_{self._now().strftime('%H%M%S')}"
+        session_prefix = "replay" if data_mode == "HISTORICAL" else "live"
+        session_trace_id = f"{session_prefix}_{self._date_str()}_{self._now().strftime('%H%M%S')}"
         self._session_trace_scope = trace_scope(session_trace_id)
         self._session_trace_scope.__enter__()
         _log.debug("[flow] live: session trace_id=%s", session_trace_id)
@@ -124,6 +171,15 @@ class LiveFeedRunnerMixin:
             )
             _log.debug("[flow] live: bar builder created | reconcile=%s",
                               bool(repo.reconcile_bar))
+
+            if data_mode == "HISTORICAL":
+                # The live session loop, fed by recorded ticks instead of the
+                # Dhan WebSocket. Market-open checks and the feed client are
+                # skipped; everything downstream is the live code.
+                self._run_historical_session(
+                    cfg, repo, store, builder, session_dir, logger
+                )
+                return
 
             market_open = self._live_market_open(cfg)
             _log.debug("[flow] live: market open check -> %s", market_open)
@@ -182,6 +238,95 @@ class LiveFeedRunnerMixin:
             store.close()
             _log.debug("[flow] live: bar store closed")
             self._session_trace_scope.__exit__(None, None, None)
+    def _run_historical_session(self, cfg, repo, store, builder, session_dir,
+                                logger):
+        """DATA_MODE=HISTORICAL: run the SAME live session loop with the
+        WebSocket replaced by a recorded-ticks source. No strategy/indicator/
+        backtest logic lives here - only the transport swap."""
+        from trading_engine.market_data.historical_tick_source import (
+            HistoricalTickSource,
+        )
+
+        replay_date = self._today()
+        date_str = replay_date.strftime("%Y%m%d")
+        ticks_path = str(getattr(cfg, "replay_ticks_file", "") or "").strip()
+        if not ticks_path:
+            # Default: the ticks recorded by a live session on that date.
+            ticks_path = str(
+                _project_root() / "exports" / f"live_feed_{date_str}"
+                / f"ticks_{date_str}.csv"
+            )
+        if not os.path.isfile(ticks_path):
+            logger(f"ticks file not found: {ticks_path} - cannot replay")
+            return
+
+        # Fidelity: the live warm-up stops at "now" (session start). REST can
+        # only return whole days, so truncate the fetched warm-up at the
+        # replay start time - otherwise the first sweep would see the entire
+        # replay day (lookahead) and replayed bars would be redundant.
+        warmup_file = str(getattr(cfg, "replay_warmup_file", "") or "").strip()
+        if warmup_file:
+            if os.path.isfile(warmup_file):
+                warm_df = pd.read_csv(warmup_file, comment="#")
+                repo.seed_warmup(warm_df, persist=True)
+                logger(f"warm-up seeded from {warmup_file} "
+                       f"({len(warm_df)} bar(s))")
+            else:
+                logger(f"replay_warmup_file not found: {warmup_file} - "
+                       f"keeping REST warm-up")
+        self._truncate_warmup_at_replay_start(cfg, repo, store, logger)
+
+        speed_raw = getattr(cfg, "replay_speed", None)
+        replay_speed = 60.0 if speed_raw is None else float(speed_raw)  # 0 = instant
+        source = HistoricalTickSource(
+            ticks_path,
+            speed=replay_speed,
+            start_time=getattr(cfg, "replay_start_time", "") or None,
+            end_time=getattr(cfg, "replay_end_time", "") or None,
+            logger=logger,
+            # Advance the session clock with the ticks so per-scan filenames,
+            # logs and execution-state stamps use the replayed timestamps.
+            clock=self._clock,
+        )
+        # The driver flushes the forming bar with the wall clock; during a
+        # replay that time is unrelated to the session, so route the flush
+        # through the replay clock (same LiveBarBuilder underneath).
+        builder = _ReplayBarBuilder(builder, self._clock)
+        # deadline=None: the loop's own driver.running check terminates the
+        # session when the source is exhausted (same break path as a live
+        # client stop), then the final iteration and report run.
+        driver = LiveFeedDriver(source, builder, store, deadline=None, logger=logger)
+        logger(
+            f"historical tick source ready | replay_date={replay_date.isoformat()} "
+            f"| speed={replay_speed:g}x | ticks_file={ticks_path}"
+        )
+        driver.start()
+        self._run_live_feed_session(
+            cfg, repo, store, driver, session_dir, logger, snapshot_mode=False
+        )
+    def _truncate_warmup_at_replay_start(self, cfg, repo, store, logger):
+        """Drop warm-up bars at/after the replay start so the first sweep
+        only sees data a live session would have seen at that moment.
+
+        Updates the repository memo via seed_warmup (the optimizer reads the
+        repo's merged view, not just the bar store).
+        """
+        start_raw = str(getattr(cfg, "replay_start_time", "") or "").strip()
+        if not start_raw:
+            return
+        from trading_engine.utils.timezone import IST
+        start_ts = pd.Timestamp(f"{self._today().isoformat()} {start_raw}")
+        if start_ts.tz is None:
+            start_ts = start_ts.tz_localize(IST)
+        warm = repo.warm_up(cfg)
+        if warm is None or warm.empty or "datetime" not in warm.columns:
+            return
+        before = len(warm)
+        keep = warm[pd.to_datetime(warm["datetime"], errors="coerce") < start_ts]
+        if len(keep) < before:
+            repo.seed_warmup(keep, persist=True)
+            logger(f"warm-up truncated at replay start {start_raw}: "
+                   f"{before} -> {len(keep)} bar(s)")
     def _run_live_feed_session(self, cfg, repo, store, driver, session_dir,
                                logger, snapshot_mode: bool):
         """The live session loop: trigger detection, per-trigger iterations

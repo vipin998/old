@@ -4,12 +4,14 @@
 
 `trandFinder` is the **live market-feed execution path** of the original
 `ema_backtesting_framework` project, extracted into an independent package.
-This build implements **only** the "Live market feed backtesting (WebSocket)"
-flow. Historical backtesting, replay, scanner replay, parameter optimization
-and the paper/live trade executor are not implemented here — every remaining
-trace of them (entry points, prompt branches, environment overrides, config
-fields, repository replay modes) has been removed. The only historical-REST
-code that remains is the warm-up fetch, which is part of the live flow.
+This build implements the "Live market feed backtesting (WebSocket)" flow,
+plus a **HISTORICAL replay mode** that runs the exact same live pipeline on
+recorded ticks (`DATA_MODE=HISTORICAL`, see `docs/liveBacktest.md`): the
+WebSocket is swapped for `HistoricalTickSource` and the wall clock for
+`ReplayClock` — nothing downstream changes. Historical REST backtesting,
+scanner replay, parameter optimization and the paper/live trade executor
+remain out of scope. The only historical-REST code that runs is the warm-up
+fetch, which is part of the live flow.
 
 ## Execution flow (Quick-Live)
 
@@ -18,7 +20,8 @@ answers file ──► answers.py (strip '#', keep blanks) ──► main.py
                                                           │ choice "1"
                                                           ▼
                                        prompts.input.InputHandler.collect()
-                                       (42 prompts, same defaults as original)
+                                       (43 prompts: same defaults as original
+                                        + data-mode LIVE/HISTORICAL line)
                                                           │ BacktestConfig
                                                           ▼
                                        engine.Application.run_timeframe_optimization()
@@ -37,6 +40,9 @@ answers file ──► answers.py (strip '#', keep blanks) ──► main.py
                                               │    ├─ dedup.TickDedupRing
                                               │    └─ bucket.BucketAccumulator (+VolumeDeltaTracker)
                                               ├─ market_data.LiveFeedClient (DhanHQ MarketFeed v2)
+                                              │   └─ HISTORICAL: market_data.HistoricalTickSource
+                                              │      (recorded ticks, same interface; clock → ReplayClock,
+                                              │       session dir → exports/replay_<date>)
                                               ├─ monitoring.LiveFeedDriver
                                               └─ _run_live_feed_session()
                                                   └─ per finalized 1m bar:
@@ -76,6 +82,7 @@ answers file ──► answers.py (strip '#', keep blanks) ──► main.py
 | `src/repositories/repository_cache.py`          | `market_data/cache.py`                  |
 | `src/repositories/live_feed_client.py`          | `market_data/feed_client.py`            |
 | `src/repositories/live_feed_repository.py`      | `market_data/live_repository.py`        |
+| (new, transport for DATA_MODE=HISTORICAL)       | `market_data/historical_tick_source.py` |
 | `src/services/live_bar_builder.py`              | `candles/builder.py`                    |
 | `src/services/live_bar_store.py`                | `candles/store.py`                      |
 | `src/services/live_feed_driver.py` (live half)  | `monitoring/driver.py`                  |
@@ -96,15 +103,18 @@ answers file ──► answers.py (strip '#', keep blanks) ──► main.py
 | `src/services/config_validator.py`              | `utils/validation.py`                   |
 | `src/services/lint_rules.py`                    | `utils/lint.py`                         |
 | `src/services/worker_guard.py`                  | `utils/workers.py`                      |
-| `src/services/replay_clock.py` (RealClock)      | `utils/clock.py`                        |
+| `src/services/replay_clock.py` (Real + Replay)  | `utils/clock.py`                        |
 
-Removed (not part of the live flow): `trade_executor.py`,
+Removed (still out of scope): `trade_executor.py`,
 `parameter_optimizer.py`, `winrate_optimizer.py`, `dtype_guard.py`,
-`rate_limiter.py`, `as_of_repository.py`, `replay_feed_client.py`,
-`visualizer.py`, every replay/scanner/historical entry point in
-`application.py`, the replay branches inside shared methods, the `REPLAY_*`
-environment overrides, the `replay_*` fields of `BacktestConfig`, and the
-historical data-source branch of the dependency container.
+`rate_limiter.py`, `as_of_repository.py`, `replay_feed_client.py` (the
+original WebSocket-replay client; replaced by the recorded-ticks
+`historical_tick_source.py`), `visualizer.py`, the scanner/historical-REST
+entry points in `application.py`, and the historical data-source branch of
+the dependency container. The `data_mode`/`replay_*` config fields, the
+`DATA_MODE`/`REPLAY_*` environment overrides and the replay prompt line were
+re-added for HISTORICAL replay of recorded live sessions (not the original
+REST replay mode).
 
 ## Design decisions
 

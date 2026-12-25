@@ -53,7 +53,11 @@ _stability_log = logging.getLogger(__name__)
 # 📊 TRADE COUNT THRESHOLDS
 # -------------------------
 STABILITY_MIN_TRADES_OBSERVE = 1       # intraday: observe after 1 closed trade
-STABILITY_MIN_TRADES_ACTIVATE = 6     # intraday: activate after 6 quality trades
+STABILITY_MIN_TRADES_ACTIVATE = 3     # intraday: activate after 3 closed trades.
+                                      # NOTE: coupled to STABILITY_MIN_TRADES_FOR_METRICS -
+                                      # both are 3 today. Raising this above
+                                      # STABILITY_MIN_TRADES_FOR_METRICS re-arms the
+                                      # 'sample_under_activation_minimum' branch below.
 STABILITY_IDEAL_TRADES = 15           # intraday: 15 trades is a solid sample
 
 # -------------------------
@@ -93,7 +97,7 @@ DAILY_MAX_LOSS_LIMIT = -20000   # intraday discipline (halve your current)
 # -------------------------
 # 🛡️ INSUFFICIENT DATA & WINDOW ADAPTABILITY
 # -------------------------
-STABILITY_MIN_TRADES_FOR_METRICS = 4      # minimum closed trades before any window metric calculation
+STABILITY_MIN_TRADES_FOR_METRICS = 3      # minimum closed trades before any window metric calculation
 STABILITY_WINDOW_ADAPT = True              # adapt window sizes to available trades
 STABILITY_NAN_SCORE_DEFAULT = 0.0          # fallback when score computation yields NaN
 STABILITY_INSUFFICIENT_DATA_STATUS = "OBSERVE"   # status assigned when trade count is insufficient
@@ -351,6 +355,7 @@ class StabilityEngineMixin:
                 "total_closed_pnl": 0.0,
                 "_has_short": False, "_has_medium": False, "_has_long": False,
                 "_insufficient_data": True,
+                "_win_count": 0,
             }
 
         df = closed_df.copy()
@@ -381,6 +386,7 @@ class StabilityEngineMixin:
                 "total_closed_pnl": float(sum(pnl_all)),
                 "_has_short": False, "_has_medium": False, "_has_long": False,
                 "_insufficient_data": True,
+                "_win_count": int(sum(1 for x in pnl_all if x > 0)),
             }
 
         if STABILITY_WINDOW_ADAPT:
@@ -417,13 +423,20 @@ class StabilityEngineMixin:
             "total_closed_pnl": float(sum(pnl_all)),
             "_has_short": has_short, "_has_medium": has_medium, "_has_long": has_long,
             "_insufficient_data": False,
+            "_win_count": int(sum(1 for x in pnl_all if x > 0)),
         }
 
-    def _preset_health_status(self, m, total_pnl=None):
+    def _preset_health_status(self, m, total_pnl=None,
+                              open_unrealized_pnl=0.0, open_positions=0,
+                              history_metrics=None):
         trades = int(m.get("closed_trades", 0))
-        # Prefer total_closed_pnl from stability metrics (actual realized PnL)
-        # over the passed-in total_pnl which may be unrealized-only.
-        if total_pnl is None or (m.get("total_closed_pnl", 0) != 0 and trades > 0):
+        # The negative-pnl guard below is strictly realized: whenever any
+        # closed trade exists, prefer total_closed_pnl over the passed-in
+        # total_pnl which may contain open-position unrealized PnL. This
+        # keeps open profits/losses out of the OFF decision (a breakeven
+        # close + profitable opens still reads as breakeven, and a positive
+        # realized day + losing opens must not be turned OFF).
+        if total_pnl is None or trades > 0:
             total_pnl = float(m.get("total_closed_pnl", 0))
 
         # Negative realized PnL must turn a preset OFF even when the sample is
@@ -434,8 +447,33 @@ class StabilityEngineMixin:
             return "OFF", "negative_total_pnl"
 
         if m.get("_insufficient_data", False):
+            # Trending-day promotion: winners that ride a trend stay open for
+            # a long time, so closed_trades can stay below the metrics minimum
+            # for hours. A preset already holding open positions in profit is
+            # NOT data-starved:
+            #   - historical edge (closed trades from the full simulated
+            #     window: warmup days + today) + today's open profit
+            #     -> ACTIVE at reduced size (0.5x). The history window proves
+            #     the edge with REALIZED trades; today's open profit proves
+            #     the edge is firing right now.
+            #   - today's open profit alone -> WARNING (0.25x).
+            # Scoring still uses closed trades only.
+            if open_positions > 0 and open_unrealized_pnl > 0:
+                if history_metrics and not history_metrics.get("_insufficient_data", True):
+                    h_trades = int(history_metrics.get("closed_trades", 0))
+                    h_pf20 = float(history_metrics.get("pf_20", 0.0))
+                    h_exp20 = float(history_metrics.get("expectancy_20", 0.0))
+                    h_streak = int(history_metrics.get("loss_streak", 0))
+                    if (h_trades >= STABILITY_MIN_TRADES_ACTIVATE
+                            and h_pf20 >= PF_ACTIVATE
+                            and h_exp20 > EXPECTANCY_ACTIVATE
+                            and h_streak < MAX_ALLOWED_LOSS_STREAK):
+                        return "ACTIVE", "historical_edge_with_open_profit"
+                return "WARNING", "open_position_in_profit_insufficient_closed"
             return STABILITY_INSUFFICIENT_DATA_STATUS, "insufficient_data"
 
+        # Unreachable while STABILITY_MIN_TRADES_FOR_METRICS >= 1: the
+        # insufficient-data return above already swallows closed_trades == 0.
         if trades == 0:
             return STABILITY_INSUFFICIENT_DATA_STATUS, "zero_trades"
         pf20 = float(m.get("pf_20", 0.0))
@@ -459,6 +497,20 @@ class StabilityEngineMixin:
         if trades < STABILITY_MIN_TRADES_OBSERVE:
             return "OBSERVE", "not_enough_trades"
 
+        # STABILITY_WINDOW_ADAPT zeroes the rolling-window metrics until
+        # ROLLING_SHORT closes exist: at 3-4 closed trades pf_20/wr_20/
+        # expectancy_20 are placeholder 0.0, not real ratios. Judging them
+        # would OFF profitable presets (e.g. "+15 PnL -> OFF pf20_below_1"
+        # with a 67% win rate). Risk signals computed from the full series
+        # (loss streak, drawdown) still apply; otherwise wait for more
+        # closes instead of fabricating OFF reasons from zeros.
+        if not m.get("_has_short", True):
+            if loss_streak >= MAX_ALLOWED_LOSS_STREAK:
+                return "OFF", "loss_streak_high"
+            if max_dd > 0 and current_dd > MAX_DD_MULTIPLIER * max_dd:
+                return "OFF", "drawdown_abnormal"
+            return STABILITY_INSUFFICIENT_DATA_STATUS, "window_not_full"
+
         if pf20 < PF_WARNING_LOW:
             reasons.append("pf20_below_1")
         if exp20 < EXPECTANCY_ACTIVATE:
@@ -475,6 +527,9 @@ class StabilityEngineMixin:
         if reasons:
             return "OFF", ",".join(reasons)
 
+        # Unreachable while STABILITY_MIN_TRADES_ACTIVATE <=
+        # STABILITY_MIN_TRADES_FOR_METRICS (both 3 today) - re-arms if the
+        # activation minimum is raised above the metrics minimum.
         if trades < STABILITY_MIN_TRADES_ACTIVATE:
             return "OBSERVE", "sample_under_activation_minimum"
         if PF_WARNING_LOW <= pf20 < PF_ACTIVATE:
@@ -503,6 +558,7 @@ class StabilityEngineMixin:
         current_dd = float(m.get("current_dd", 0.0))
         loss_streak = int(m.get("loss_streak", 0))
         concentration = float(m.get("profit_concentration", 1.0))
+        win_count = int(m.get("_win_count", 0))
         total_closed_pnl = float(m.get("total_closed_pnl", 0.0))
         has_medium = bool(m.get("_has_medium", False))
 
@@ -530,7 +586,15 @@ class StabilityEngineMixin:
         streak_penalty = min(20.0, loss_streak * 2.5)
 
         concentration_penalty = 0.0
-        if concentration > MAX_PROFIT_CONCENTRATION:
+        # A single winner trivially owns 100% of gross profit
+        # (concentration = 1.0); penalizing that manufactures negative scores
+        # for ACTIVE presets with tiny samples (e.g. one closed win -> score
+        # -11). Only apply the concentration penalty when at least 2 winning
+        # trades make the statistic meaningful, and never while the sample
+        # is still insufficient for stability evaluation.
+        if (concentration > MAX_PROFIT_CONCENTRATION
+                and win_count >= 2
+                and not m.get("_insufficient_data", False)):
             concentration_penalty = 20.0 * concentration
 
         raw_score = pf_score + exp_score + wr_score + payoff_score + confidence_score + pnl_bonus - dd_penalty - streak_penalty - concentration_penalty
@@ -547,7 +611,10 @@ class StabilityEngineMixin:
         return float(round(raw_score, 4))
 
     def _load_stability_state(self, base_dir):
-        today = datetime.now().strftime('%Y%m%d')
+        # Clock-aware: DATA_MODE=HISTORICAL names the state file after the
+        # replay date (parity with the live day's file). LIVE is unchanged
+        # (_today() == wall-clock today).
+        today = self._today().strftime('%Y%m%d')
         path = os.path.join(base_dir, f"preset_stability_state_{today}.csv")
         if not os.path.isfile(path):
             return {}, path
@@ -593,6 +660,11 @@ class StabilityEngineMixin:
         preset_key: str,
         preset_label: str = "",
     ) -> PresetScore:
+        # NOTE: this path calls _preset_health_status without open-position /
+        # history-window args, so the trending-day promotion (Route 3,
+        # 'historical_edge_with_open_profit') never fires here. Live sweeps
+        # go through _apply_stability_engine_to_results, which passes the
+        # full argument set - do not route live ranking through this method.
         evaluation = PresetEvaluation()
         if closed_df is None or closed_df.empty:
             metrics = self._compute_stability_metrics(closed_df)
@@ -637,12 +709,36 @@ class StabilityEngineMixin:
         for r in results:
             preset_key = str(r.get("preset", ""))
             metrics = r.get("_stability_metrics", {}) or {}
-            status, reason = self._preset_health_status(metrics, total_pnl=float(r.get("total_pnl", 0)) if r.get("total_pnl") is not None else None)
+            history_metrics = r.get("_history_metrics") or {}
+            label = str(r.get("label", preset_key))
+            open_positions = int(r.get("open_positions", 0) or 0)
+            open_unrealized_pnl = float(r.get("open_unrealized_pnl", 0.0) or 0.0)
+            status, reason = self._preset_health_status(
+                metrics,
+                total_pnl=float(r.get("total_pnl", 0)) if r.get("total_pnl") is not None else None,
+                open_unrealized_pnl=open_unrealized_pnl,
+                open_positions=open_positions,
+                history_metrics=history_metrics,
+            )
 
             if metrics.get("_insufficient_data", False):
-                label = str(r.get("label", preset_key))
                 closed_count = metrics.get("closed_trades", 0)
-                if closed_count == 0:
+                if reason == "historical_edge_with_open_profit":
+                    print(
+                        f"[stability] Preset {label}: {open_positions} open position(s) "
+                        f"in profit ({open_unrealized_pnl:+.2f}) + historical edge "
+                        f"(closed={history_metrics.get('closed_trades', 0)} "
+                        f"pf20={history_metrics.get('pf_20', 0):.2f} "
+                        f"exp20={history_metrics.get('expectancy_20', 0):.2f}) - "
+                        f"promoted to ACTIVE at reduced size."
+                    )
+                elif reason == "open_position_in_profit_insufficient_closed":
+                    print(
+                        f"[stability] Preset {label}: {open_positions} open position(s) "
+                        f"in profit ({open_unrealized_pnl:+.2f}) with {closed_count} closed "
+                        f"trade(s) - promoted to WARNING so the trend trades at reduced size."
+                    )
+                elif closed_count == 0:
                     best_tf = str(r.get("best_tf", ""))
                     tf_part = f" on {best_tf}" if best_tf else ""
                     print(
@@ -689,6 +785,7 @@ class StabilityEngineMixin:
 
             row = dict(r)
             row.pop("_stability_metrics", None)
+            row.pop("_history_metrics", None)
             row.update({
                 "status": status,
                 "status_reason": reason,
@@ -718,6 +815,12 @@ class StabilityEngineMixin:
             return pd.DataFrame()
 
         state_rows = []
+        # Clock-aware timestamp: DATA_MODE=HISTORICAL reports the replayed
+        # session time (like every other state timestamp), LIVE falls back to
+        # the wall clock. Standalone use (no _now) keeps datetime.now().
+        _clock_now = getattr(self, "_now", None)
+        updated_at = (_clock_now() if _clock_now is not None
+                      else datetime.now()).strftime("%Y-%m-%d %H:%M:%S")
         for row in out_rows:
             state_rows.append({
                 "preset": row.get("preset"),
@@ -728,7 +831,7 @@ class StabilityEngineMixin:
                 "smoothed_score": row.get("smoothed_score"),
                 "active_scans": row.get("active_scans"),
                 "off_scans": row.get("off_scans"),
-                "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "updated_at": updated_at,
             })
         self._save_stability_state(state_path, state_rows)
 

@@ -163,6 +163,20 @@ class BacktestConfig:
     live_feed_keep_last_runs: int = 3
     live_feed_include_warmup_trades: bool = False
 
+    # ---- DATA_MODE (LIVE | HISTORICAL) ----
+    # HISTORICAL runs the identical live pipeline fed by recorded ticks
+    # (ticks_YYYYMMDD.csv) instead of the Dhan WebSocket, with the ReplayClock
+    # supplying historical timestamps. Outputs land in exports/replay_<date>/
+    # so the optionChain bridge (which only scans exports/live_feed_*/) can
+    # never see or act on them. Set via DATA_MODE / REPLAY_* env vars.
+    data_mode: str = "LIVE"                       # LIVE | HISTORICAL
+    replay_date: str = ""                         # YYYY-MM-DD (blank = today)
+    replay_speed: float = 60.0                    # 0 = instant (poll-paced)
+    replay_start_time: str = ""                   # HH:MM (blank = session open)
+    replay_end_time: str = ""                     # HH:MM (blank = session close)
+    replay_ticks_file: str = ""                   # blank = recorded ticks_<date>.csv
+    replay_warmup_file: str = ""                  # blank = REST warm-up (live path)
+
     # ---- Session entry window ----
     # Only allow entries inside [session_entry_start, session_entry_end)
     # (IST, HH:MM). Empty string = no window (legacy behavior). Set via
