@@ -1,0 +1,65 @@
+scenarios:
+  - id: runtime_lifecycle_selective_flush
+    description: "Runtime audit keeps stable bar_end/id, flushes terminal candidates one line each"
+    timeframe: 1min
+    mode: audit_runtime
+    sessions:
+      - {date: "2026-01-05", bars: 5}
+    segments:
+      - {type: flat}
+    execution:
+      target: section18_runtime
+      events:
+        - {state: READY, signal_id: EE-sim-A, direction: LONG, timeframe: 1min, timestamp: "2026-01-05 10:00:00+05:30", reason: setup_armed_completed, completed_candle: true, price: 101.0}
+        - {state: WATCH, signal_id: EE-sim-B, direction: LONG, timeframe: 1min, timestamp: "2026-01-05 10:02:00+05:30", reason: watch_setup_detected, completed_candle: true, price: 100.0}
+        - {state: CONFIRMED, signal_id: EE-sim-A, direction: LONG, timeframe: 1min, timestamp: "2026-01-05 10:01:00+05:30", reason: completed_candle_confirmed, completed_candle: true, price: 102.0}
+        - {state: REJECTED, signal_id: EE-sim-B, direction: LONG, timeframe: 1min, timestamp: "2026-01-05 10:03:00+05:30", reason: direction_flip, completed_candle: false, price: 99.0}
+    config:
+      section18_shadow_mode: true
+      section18_signal_registry: false
+      section18_operational_metrics: false
+    expect:
+      - {predicate: audit_records_count, equals: 2}
+      - {predicate: audit_field_order}
+      - {predicate: audit_candidate_ids_unique}
+      - {predicate: audit_one_line_per_candidate}
+      - {predicate: audit_candidate_id_equals_make, record_index: 0}
+      - {predicate: audit_record_field_equals, record_index: 0, field: signal_stage, equals: CONFIRMED}
+      - {predicate: audit_record_field_equals, record_index: 0, field: early_entry_state, equals: CONFIRMED}
+      - {predicate: audit_record_field_equals, record_index: 0, field: signal_executable, equals: true}
+      - {predicate: audit_record_field_equals, record_index: 0, field: proposed_signal, equals: 1}
+      - {predicate: audit_record_field_equals, record_index: 0, field: bar_end, equals: "2026-01-05 10:00:00+05:30"}
+      - {predicate: audit_record_field_equals, record_index: 1, field: signal_stage, equals: REJECTED}
+      - {predicate: audit_record_field_equals, record_index: 1, field: early_entry_state, equals: REJECTED}
+      - {predicate: audit_record_field_equals, record_index: 1, field: signal_executable, equals: false}
+      - {predicate: audit_record_field_equals, record_index: 1, field: proposed_signal, equals: 0}
+      - {predicate: audit_record_field_equals, record_index: 1, field: signal_block_reason, equals: direction_flip}
+    covers: [audit.runtime.lifecycle, audit.one_line_per_candidate, audit.stable_id]
+
+  - id: runtime_provisional_preview_never_executes
+    description: "Provisional TRIGGERED event is EARLY/non-executable in candidate audit"
+    timeframe: 1min
+    mode: audit_runtime
+    sessions:
+      - {date: "2026-01-05", bars: 5}
+    segments:
+      - {type: flat}
+    execution:
+      target: section18_runtime
+      flush: true
+      events:
+        - {state: TRIGGERED, signal_id: EE-sim-P, direction: LONG, timeframe: 1min, timestamp: "2026-01-05 10:00:00+05:30", reason: provisional_trigger, completed_candle: false, price: 101.0}
+    config:
+      section18_shadow_mode: true
+      section18_signal_registry: false
+      section18_operational_metrics: false
+    expect:
+      - {predicate: audit_records_count, equals: 1}
+      - {predicate: audit_field_order}
+      - {predicate: audit_record_field_equals, record_index: 0, field: signal_stage, equals: EARLY}
+      - {predicate: audit_record_field_equals, record_index: 0, field: early_entry_state, equals: TRIGGERED}
+      - {predicate: audit_record_field_equals, record_index: 0, field: signal_executable, equals: false}
+      - {predicate: audit_record_field_equals, record_index: 0, field: proposed_signal, equals: 0}
+      - {predicate: audit_record_field_equals, record_index: 0, field: signal_block_reason, equals: EARLY_NOT_CONFIRMED}
+      - {predicate: audit_record_field_equals, record_index: 0, field: hard_gate_passed, equals: true}
+    covers: [audit.provisional.never_executes, decision.stage_state.join]

@@ -1,0 +1,70 @@
+scenarios:
+  - id: historical_invalid_ohlc_injection
+    description: "Historical fixture day plus injected invalid OHLC is blocked by PatternDetector"
+    timeframe: 1min
+    mode: raw
+    source:
+      mode: historical
+      fixture: warmup_1m.csv
+      start: "2026-12-15"
+      end: "2026-12-15"
+      max_rows: 100
+    execution:
+      target: pattern_detector
+    config:
+      pattern_position_atr_mult: 0
+    injections:
+      - {type: invalid_ohlc, at_label: "2026-12-15 10:00:00+05:30", kind: high_below_close}
+    expect:
+      - {predicate: value_equals, column: ohlc_valid, at_label: "2026-12-15 10:00:00+05:30", equals: false}
+      - {predicate: pattern_label_equals, side: bull, at_label: "2026-12-15 10:00:00+05:30", equals: ""}
+      - {predicate: pattern_raw_equals, side: bull, at_label: "2026-12-15 10:00:00+05:30", equals: ""}
+      - {predicate: value_equals, column: ohlc_valid, at_label: "2026-12-15 09:20:00+05:30", equals: true}
+      - {predicate: pattern_matches_oracle}
+    covers: [historical.source, pattern.ohlc.invalid, historical.injection]
+
+  - id: historical_hybrid_warmup_tail
+    description: "Historical warm-up day followed by synthetic tail candles"
+    timeframe: 1min
+    mode: raw
+    source:
+      mode: hybrid
+      fixture: warmup_1m.csv
+      start: "2026-12-18"
+      end: "2026-12-18"
+      max_rows: 30
+      synthetic_tail:
+        sessions: 1
+        bars: 20
+        segments:
+          - {type: linear, start_price: 25500.0, slope: 0.5, volatility: 0.0}
+    execution:
+      target: frame
+    expect:
+      - {predicate: row_count, equals: 50}
+      - {predicate: value_not_nan, column: close, at: 0}
+      - {predicate: value_not_nan, column: close, at: 29}
+      - {predicate: value_not_nan, column: close, at: 30}
+      - {predicate: value_not_nan, column: close, at: 49}
+      - {predicate: column_present, column: datetime}
+    covers: [historical.hybrid, simulator.hybrid.tail]
+
+  - id: historical_pattern_oracle_prefix
+    description: "PatternDetector matches oracle on historical slice and is prefix invariant"
+    timeframe: 1min
+    mode: raw
+    source:
+      mode: historical
+      fixture: warmup_1m.csv
+      start: "2026-12-15"
+      end: "2026-12-15"
+      max_rows: 120
+    execution:
+      target: pattern_detector
+    config:
+      pattern_position_atr_mult: 1.5
+    expect:
+      - {predicate: pattern_matches_oracle}
+      - {predicate: prefix_invariance, cut: 80}
+      - {predicate: no_future_leak, cut: 80}
+    covers: [historical.oracle, simulator.prefix.pattern]

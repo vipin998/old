@@ -68,6 +68,26 @@ class SweepContext:
     # SignalBuilder.
     entry_methods: dict = field(default_factory=dict)
 
+    # Raw per-method candidates extracted BEFORE TrendFilters' restrictive
+    # chain (Phase 2). Empty when raw_candidates_enabled is off and no shadow
+    # consumer is active.
+    raw_methods: dict = field(default_factory=dict)
+    raw_long: Any = None
+    raw_short: Any = None
+    raw_pattern_long: Any = None
+    raw_pattern_short: Any = None
+    raw_status: dict = field(default_factory=dict)
+
+    # EntryAssembler restriction audit: reason code -> bars whose entry was
+    # removed by that restriction, plus condition masks where direction-
+    # agnostic (e.g. CHOP_VETO).
+    veto_reasons: dict = field(default_factory=dict)
+    veto_conditions: dict = field(default_factory=dict)
+
+    # SignalDecisionEngine output (Phase 3; shadow only).
+    decision_candidates: list = field(default_factory=list)
+    decision_summary: dict = field(default_factory=dict)
+
     # Gate locals needed by the trace diagnostics context.
     win_start: str = ""
     win_end: str = ""

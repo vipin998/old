@@ -1154,6 +1154,51 @@ def _get_controller() -> Optional[LoggingController]:
         return _controller
 
 
+# ---------------------------------------------------------------------------
+# Routine logging profile (75Seconds §4.4): SWEEP_LOG_PROFILE=routine lowers
+# high-volume per-bar/per-preset DEBUG modules to INFO for live AND replay,
+# while WARNING/ERROR/exception traces and audit lines stay visible.
+# TRADING_ENGINE_TRACE=1 (or SWEEP_LOG_PROFILE=verbose) restores full DEBUG.
+# ---------------------------------------------------------------------------
+_ROUTINE_PROFILE_MODULES = (
+    "trading_engine.strategies",
+    "trading_engine.execution",
+    "trading_engine.indicators",
+    "trading_engine.engine",
+    "trading_engine.candles",
+    "trading_engine.market_data",
+)
+
+
+def _env_as_bool(value: str) -> bool:
+    return str(value or "").strip().lower() in ("1", "true", "yes", "y", "on")
+
+
+def sweep_log_profile_name() -> str:
+    raw = os.getenv("SWEEP_LOG_PROFILE", "").strip().lower()
+    return "routine" if raw == "routine" else "verbose"
+
+
+def apply_routine_logging_profile(config: LoggingConfig) -> LoggingConfig:
+    """Return ``config`` with routine-profile module levels lowered to INFO.
+
+    Verbose mode (default) returns the config unchanged; only the
+    ``SWEEP_LOG_PROFILE=routine`` env overlay mutates levels. Modules not in
+    ``_ROUTINE_PROFILE_MODULES`` are untouched.
+    """
+    if sweep_log_profile_name() != "routine":
+        return config
+    if os.getenv("TRADING_ENGINE_TRACE", "").strip().lower() in ("1", "true", "yes", "on"):
+        return config
+    modules = []
+    for name, control in config.modules:
+        if name in _ROUTINE_PROFILE_MODULES:
+            modules.append((name, NamespaceControl(enabled=True, level=logging.INFO)))
+        else:
+            modules.append((name, control))
+    return replace(config, modules=tuple(modules))
+
+
 def _resolve_config_path(path: Optional[str]) -> str:
     if path:
         return str(path)
@@ -1215,6 +1260,11 @@ def configure_logging_from_file(
             config = load_logging_config(config_path)
         if verbose:
             config = replace(config, default_level=logging.DEBUG)
+        # Routine profile overlay (live + replay): SWEEP_LOG_PROFILE=routine
+        # quiets per-bar/per-preset DEBUG while TRADING_ENGINE_TRACE=1 /
+        # verbose restores it. Never applies when ``verbose`` was forced.
+        if not verbose:
+            config = apply_routine_logging_profile(config)
 
         controller = LoggingController(config)
         controller.set_config_path_for_watch(config_path)
@@ -1251,6 +1301,7 @@ def reload_logging(path: Optional[str] = None) -> bool:
             "logging config reload rejected, keeping previous config: %s", exc
         )
         return False
+    new_config = apply_routine_logging_profile(new_config)
     controller.apply(new_config)  # atomic swap under the controller lock
     logging.getLogger(__name__).info("logging configuration reloaded from %s", config_path)
     return True

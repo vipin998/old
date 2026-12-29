@@ -74,6 +74,35 @@ class LiveBarStore:
             if self._persist_ticks else None
         )
         self._tick_count = 0
+        # Data revision counter: bumped whenever warm-up or live bars change.
+        # A monotonically increasing per-process counter is enough to detect
+        # "data changed since the last snapshot" (the per-scan snapshot also
+        # pins bar counts / last bar timestamp / content hash).
+        self._revision = 0
+
+    # ------------------------------------------------------------------
+    # revision tracking (scan snapshots)
+    # ------------------------------------------------------------------
+    def _bump_revision(self) -> int:
+        with self._lock:
+            self._revision += 1
+            return self._revision
+
+    def revision(self) -> int:
+        with self._lock:
+            return self._revision
+
+    def revision_snapshot(self) -> Dict:
+        """Consistent (revision, warmup/live counts, last bar, tick count)."""
+        with self._lock:
+            last = self._repo.last()
+            return {
+                "revision": self._revision,
+                "warmup_bars": self._repo.warmup_count(),
+                "live_bars": self._repo.live_count(),
+                "tick_count": self._tick_count,
+                "last_live_bar_dt": str(last.get("datetime")) if last else "",
+            }
 
     # ------------------------------------------------------------------
     # warm-up (REST history)
@@ -88,6 +117,7 @@ class LiveBarStore:
         df = df[LIVE_BAR_COLUMNS]
         with self._lock:
             self._repo.set_warmup(df)
+            self._revision += 1
         _store_log.debug("[store] warmup set | bars=%d persist=%s", len(df), persist)
         if persist and not df.empty:
             write_warmup_csv(df, self.warmup_path)
@@ -106,6 +136,7 @@ class LiveBarStore:
         row = {col: row.get(col) for col in LIVE_BAR_COLUMNS}
         with self._lock:
             self._repo.append(row)
+            self._revision += 1
             if self._persist_bars:
                 self._bars_writer.append(row)
         _store_log.debug("[store] bar appended | %s | live_bars=%d",

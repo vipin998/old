@@ -115,6 +115,13 @@ class LiveFeedRunnerMixin:
             live_mode=True,
             today_only=not bool(getattr(config, "live_feed_include_warmup_trades", False)),
         )
+        _offline_replay = (
+            data_mode == "HISTORICAL"
+            and str(os.getenv("LIVE_FEED_OFFLINE", "")).strip().lower()
+            in ("1", "true", "yes", "y", "on")
+        )
+        if _offline_replay:
+            cfg = replace(cfg, live_feed_use_rest_reconcile=False)
         # Session outputs resolve against the project root (like the .env,
         # logs and answers-file lookups), so the location is independent of
         # the working directory the engine was launched from. HISTORICAL
@@ -159,8 +166,41 @@ class LiveFeedRunnerMixin:
                 logger(f"cannot initialize Dhan data source: {exc}")
                 return
             _log.debug("[flow] live: repository created")
+            if _offline_replay:
+                class _OfflineHistorical:
+                    def fetch_intraday(self, from_date, to_date, interval, config=None):
+                        return pd.DataFrame()
+                    def fetch_daily(self, from_date, to_date, config=None):
+                        return pd.DataFrame(
+                            columns=["datetime", "open", "high", "low", "close", "volume"]
+                        )
+                try:
+                    repo._historical = _OfflineHistorical()
+                except Exception:
+                    pass
+                logger("offline historical replay: Dhan REST disabled")
             repo.configure(cfg)
             _log.debug("[flow] live: warm-up start")
+            # HISTORICAL replay with a supplied warm-up file must NOT hit Dhan
+            # REST first: seeding sets the repository warm-up-done flag so
+            # repo.warm_up() returns the local file immediately (offline-safe
+            # for both scripts/run_replay.py and run_answers.py flows).
+            if data_mode == "HISTORICAL":
+                _replay_warmup = str(
+                    getattr(cfg, "replay_warmup_file", "") or ""
+                ).strip()
+                if _replay_warmup and os.path.isfile(_replay_warmup):
+                    try:
+                        _warm_df = pd.read_csv(_replay_warmup, comment="#")
+                        repo.seed_warmup(_warm_df, persist=True)
+                        logger(
+                            f"warm-up seeded from {_replay_warmup} "
+                            f"({len(_warm_df)} bar(s))"
+                        )
+                    except Exception as exc:
+                        logger(
+                            f"replay_warmup_file seed failed ({_replay_warmup}): {exc}"
+                        )
             repo.warm_up(cfg)
             logger(
                 f"warm-up ready | warmup_bars={store.warmup_bar_count()} "
@@ -237,6 +277,13 @@ class LiveFeedRunnerMixin:
         finally:
             store.close()
             _log.debug("[flow] live: bar store closed")
+            # 75Seconds: close the persistent parallel worker pool (if any).
+            _close_pool = getattr(self, "_close_preset_worker_pool", None)
+            if callable(_close_pool):
+                try:
+                    _close_pool()
+                except Exception:
+                    _log.debug("[flow] live: preset worker pool shutdown failed")
             self._session_trace_scope.__exit__(None, None, None)
     def _run_historical_session(self, cfg, repo, store, builder, session_dir,
                                 logger):
@@ -390,7 +437,28 @@ class LiveFeedRunnerMixin:
                     self._append_live_feed_summary(session_dir, result, mode="incremental")
                     elapsed = time.monotonic() - run_started
                     expected = trigger_minutes * 60 if trigger_mode == "bar_close" else interval_sec
-                    if expected > 0 and elapsed > expected:
+                    coalesced = expected > 0 and elapsed > expected
+                    perf_dict = result.get("perf")
+                    if isinstance(perf_dict, dict):
+                        perf_dict["trigger_coalesced"] = bool(coalesced)
+                        perf_dict["trigger_interval_sec"] = float(expected)
+                    if bool(getattr(cfg, "sweep_perf_enabled", True)):
+                        try:
+                            from trading_engine.monitoring.sweep_perf import patch_scan_report
+
+                            patch_scan_report(
+                                os.path.join(
+                                    session_dir, "perf",
+                                    f"perf_scan_{iteration}.json",
+                                ),
+                                {
+                                    "trigger_coalesced": bool(coalesced),
+                                    "trigger_interval_sec": float(expected),
+                                },
+                            )
+                        except Exception:
+                            pass
+                    if coalesced:
                         logger(
                             f"backtest took {elapsed:.1f}s, longer than trigger "
                             f"interval {expected:.1f}s - triggers were coalesced"

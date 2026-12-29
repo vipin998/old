@@ -1,0 +1,143 @@
+scenarios:
+  - id: eligibility_master_off_noop
+    description: "Master flag off: candidate stays eligible, no evidence columns or reasons added"
+    mode: feature
+    execution:
+      target: pattern_eligibility
+      candidates:
+        - {at_label: "10:00", direction: 1, method: CANDLE_PATTERN, raw_pattern: "Bullish Pin Bar"}
+    config:
+      pattern_quality_filters_enabled: false
+      pin_bar_wick_quality_enabled: true
+    rows:
+      - {datetime: "2026-01-05 10:00:00+05:30", open: 100.0, high: 102.0, low: 99.0, close: 100.5, atr: 1.0, ema_fast: 99.0, ema_slow: 99.0, bullish_pattern_raw: "Bullish Pin Bar", bearish_pattern_raw: ""}
+    expect:
+      - {predicate: eligibility_eligible, candidate_index: 0, equals: true}
+      - {predicate: eligibility_reasons_equals, candidate_index: 0, equals: []}
+      - {predicate: column_absent, column: body_atr_ratio}
+      - {predicate: column_absent, column: close_location}
+    covers: [eligibility.master.off]
+
+  - id: eligibility_pin_wick_filter
+    description: "Pin Bar wick quality rejects a pin with weak lower wick"
+    mode: feature
+    execution:
+      target: pattern_eligibility
+      candidates:
+        - {at_label: "10:00", direction: 1, method: CANDLE_PATTERN, raw_pattern: "Bullish Pin Bar"}
+    config:
+      pattern_quality_filters_enabled: true
+      pin_bar_wick_quality_enabled: true
+      pin_bar_quality_enabled: false
+    rows:
+      - {datetime: "2026-01-05 10:00:00+05:30", open: 100.0, high: 102.0, low: 99.0, close: 100.5, atr: 1.0, ema_fast: 99.0, ema_slow: 99.0, bullish_pattern_raw: "Bullish Pin Bar", bearish_pattern_raw: ""}
+    expect:
+      - {predicate: eligibility_eligible, candidate_index: 0, equals: false}
+      - {predicate: eligibility_reasons_equals, candidate_index: 0, equals: ["PIN_BAR_WICK_QUALITY"]}
+    covers: [eligibility.pin.wick]
+
+  - id: eligibility_pin_range_filter
+    description: "Pin Bar range/ATR floor rejects a valid pin when ATR is huge"
+    mode: feature
+    execution:
+      target: pattern_eligibility
+      candidates:
+        - {at_label: "10:00", direction: 1, method: CANDLE_PATTERN, raw_pattern: "Bullish Pin Bar"}
+    config:
+      pattern_quality_filters_enabled: true
+      pin_bar_quality_enabled: true
+      pin_bar_wick_quality_enabled: false
+      min_range_atr_mult: 0.2
+    rows:
+      - {datetime: "2026-01-05 10:00:00+05:30", open: 100.0, high: 101.0, low: 98.0, close: 100.5, atr: 100.0, ema_fast: 99.0, ema_slow: 99.0, bullish_pattern_raw: "Bullish Pin Bar", bearish_pattern_raw: ""}
+    expect:
+      - {predicate: eligibility_eligible, candidate_index: 0, equals: false}
+      - {predicate: eligibility_reasons_equals, candidate_index: 0, equals: ["PIN_BAR_RANGE_ATR"]}
+    covers: [eligibility.pin.range]
+
+  - id: eligibility_big_body_historical_baseline
+    description: "Big Body uses historical mean excluding current bar; weak ratio rejected"
+    mode: feature
+    execution:
+      target: pattern_eligibility
+      candidates:
+        - {at_label: "10:05", direction: 1, method: CANDLE_PATTERN, raw_pattern: "Bullish Big Body"}
+    config:
+      pattern_quality_filters_enabled: true
+      big_body_historical_baseline_enabled: true
+      big_body_lookback: 5
+      big_body_min_history: 5
+      big_body_multiplier: 1.5
+    rows:
+      - {datetime: "2026-01-05 10:00:00+05:30", open: 100.0, high: 101.5, low: 99.5, close: 101.0, atr: 1.0, ema_fast: 99.0, ema_slow: 99.0, bullish_pattern_raw: "", bearish_pattern_raw: ""}
+      - {datetime: "2026-01-05 10:01:00+05:30", open: 100.0, high: 101.5, low: 99.5, close: 101.0, atr: 1.0, ema_fast: 99.0, ema_slow: 99.0, bullish_pattern_raw: "", bearish_pattern_raw: ""}
+      - {datetime: "2026-01-05 10:02:00+05:30", open: 100.0, high: 101.5, low: 99.5, close: 101.0, atr: 1.0, ema_fast: 99.0, ema_slow: 99.0, bullish_pattern_raw: "", bearish_pattern_raw: ""}
+      - {datetime: "2026-01-05 10:03:00+05:30", open: 100.0, high: 101.5, low: 99.5, close: 101.0, atr: 1.0, ema_fast: 99.0, ema_slow: 99.0, bullish_pattern_raw: "", bearish_pattern_raw: ""}
+      - {datetime: "2026-01-05 10:04:00+05:30", open: 100.0, high: 101.5, low: 99.5, close: 101.0, atr: 1.0, ema_fast: 99.0, ema_slow: 99.0, bullish_pattern_raw: "", bearish_pattern_raw: ""}
+      - {datetime: "2026-01-05 10:05:00+05:30", open: 100.0, high: 102.0, low: 99.5, close: 101.2, atr: 1.0, ema_fast: 99.0, ema_slow: 99.0, bullish_pattern_raw: "Bullish Big Body", bearish_pattern_raw: ""}
+    expect:
+      - {predicate: eligibility_eligible, candidate_index: 0, equals: false}
+      - {predicate: eligibility_reasons_equals, candidate_index: 0, equals: ["BIG_BODY_HISTORICAL_BASELINE"]}
+    covers: [eligibility.big_body.history]
+
+  - id: eligibility_body_position_and_exemption
+    description: "Body position filter applies to CANDLE_PATTERN but exempts PULLBACK"
+    mode: feature
+    execution:
+      target: pattern_eligibility
+      candidates:
+        - {at_label: "10:00", direction: 1, method: CANDLE_PATTERN, raw_pattern: "Bullish Pin Bar"}
+        - {at_label: "10:01", direction: 1, method: PULLBACK, raw_pattern: "Bullish Pin Bar"}
+    config:
+      pattern_quality_filters_enabled: true
+      body_position_enabled: true
+      buy_body_above_ema_pct: 75.0
+      body_position_ema_mode: BOTH_EMAS
+    rows:
+      - {datetime: "2026-01-05 10:00:00+05:30", open: 100.0, high: 102.5, low: 99.5, close: 102.0, atr: 1.0, ema_fast: 101.0, ema_slow: 99.0, bullish_pattern_raw: "Bullish Pin Bar", bearish_pattern_raw: ""}
+      - {datetime: "2026-01-05 10:01:00+05:30", open: 100.0, high: 102.5, low: 99.5, close: 102.0, atr: 1.0, ema_fast: 101.0, ema_slow: 99.0, bullish_pattern_raw: "Bullish Pin Bar", bearish_pattern_raw: ""}
+    expect:
+      - {predicate: eligibility_eligible, candidate_index: 0, equals: false}
+      - {predicate: eligibility_reasons_equals, candidate_index: 0, equals: ["BODY_POSITION_EMA"]}
+      - {predicate: eligibility_eligible, candidate_index: 1, equals: true}
+      - {predicate: eligibility_reasons_equals, candidate_index: 1, equals: []}
+    covers: [eligibility.body_position, eligibility.method_exemption]
+
+  - id: eligibility_ema_extension_evidence
+    description: "EMA extension evidence rejects body-low distance > mult ATR"
+    mode: feature
+    execution:
+      target: pattern_eligibility
+      candidates:
+        - {at_label: "10:00", direction: 1, method: CANDLE_PATTERN, raw_pattern: "Bullish Pin Bar"}
+    config:
+      pattern_quality_filters_enabled: true
+      ema_extension_evidence_enabled: true
+      pattern_position_atr_mult: 1.5
+    rows:
+      - {datetime: "2026-01-05 10:00:00+05:30", open: 100.0, high: 101.5, low: 99.5, close: 101.0, atr: 1.0, ema_fast: 98.0, ema_slow: 98.0, bullish_pattern_raw: "Bullish Pin Bar", bearish_pattern_raw: ""}
+    expect:
+      - {predicate: eligibility_eligible, candidate_index: 0, equals: false}
+      - {predicate: eligibility_reasons_equals, candidate_index: 0, equals: ["EMA_EXTENSION_BODY"]}
+    covers: [eligibility.ema_extension]
+
+  - id: eligibility_engulf_strict
+    description: "Engulfing strict overshoot rejects an open that does not clear prev close"
+    mode: feature
+    execution:
+      target: pattern_eligibility
+      candidates:
+        - {at_label: "10:01", direction: 1, method: CANDLE_PATTERN, raw_pattern: "Bullish Engulfing"}
+    config:
+      pattern_quality_filters_enabled: true
+      engulfing_quality_enabled: true
+      engulf_min_body_ratio: 1.2
+      engulf_strict: true
+      engulfing_same_session_only: true
+    rows:
+      - {datetime: "2026-01-05 10:00:00+05:30", open: 101.0, high: 102.0, low: 99.0, close: 100.0, atr: 1.0, ema_fast: 100.0, ema_slow: 100.0, bullish_pattern_raw: "", bearish_pattern_raw: "Bearish Big Body"}
+      - {datetime: "2026-01-05 10:01:00+05:30", open: 100.2, high: 103.5, low: 99.7, close: 103.0, atr: 1.0, ema_fast: 100.0, ema_slow: 100.0, bullish_pattern_raw: "Bullish Engulfing", bearish_pattern_raw: ""}
+    expect:
+      - {predicate: eligibility_eligible, candidate_index: 0, equals: false}
+      - {predicate: eligibility_reasons_equals, candidate_index: 0, equals: ["ENGULF_STRICT"]}
+    covers: [eligibility.engulf]

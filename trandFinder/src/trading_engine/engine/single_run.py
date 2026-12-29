@@ -93,7 +93,8 @@ class SingleRunMixin:
         )
         return
     def _run_single(self, optimizer, config, export_dir: str | None = None,
-                    state_dir: str | None = None, state_date=None):
+                    state_dir: str | None = None, state_date=None,
+                    *, snapshot=None, perf=None, export_policy=None):
         if export_dir is None:
             init_session()
             session_mode = str(getattr(config, "session_output_mode", "timestamped_dir") or "timestamped_dir")
@@ -105,7 +106,21 @@ class SingleRunMixin:
             print_session_info(export_dir)
         else:
             os.makedirs(export_dir, exist_ok=True)
-        summary_df, top10, trades_by_tf = optimizer.optimize(config, export_dir=export_dir, export_signals=True, export_trades=True)
+        if export_policy is None:
+            from trading_engine.execution.export_policy import ExportPolicy
+
+            export_policy = ExportPolicy.resolve(
+                config,
+                live_mode=bool(getattr(config, "live_mode", False)),
+                skip_essential_filter=True,
+            )
+        write_csvs = export_policy.wants_per_tf_csv(None)
+        summary_df, top10, trades_by_tf = optimizer.optimize(
+            config, export_dir=export_dir,
+            export_signals=write_csvs, export_trades=write_csvs,
+            snapshot=snapshot, perf=perf,
+            export_mode=export_policy.mode,
+        )
         if getattr(config, "today_only", False):
             self._filter_to_today(export_dir, trades_by_tf, config=config)
             summary_df = self._recompute_summary_after_today_filter(summary_df, trades_by_tf, config)
@@ -125,11 +140,13 @@ class SingleRunMixin:
     # Live market feed backtesting (DhanHQ MarketFeed v2)
     # ------------------------------------------------------------------
     def _run_gradual(self, optimizer, config, base_export: str | None = None,
-                     state_dir: str | None = None, state_date=None):
+                     state_dir: str | None = None, state_date=None,
+                     *, snapshot=None, perf=None, export_policy=None):
         """Run the gradual stage plan for a live session.
 
         The caller passes ``base_export``/``state_dir`` so the stage logic
-        writes under the live session directory.
+        writes under the live session directory. All stages share one frozen
+        snapshot (75Seconds: load once per scan).
         """
         if base_export is None:
             init_session()
@@ -142,13 +159,39 @@ class SingleRunMixin:
             print_session_info(base_export)
         os.makedirs(base_export, exist_ok=True)
 
+        if export_policy is None:
+            from trading_engine.execution.export_policy import ExportPolicy
+
+            export_policy = ExportPolicy.resolve(
+                config,
+                live_mode=bool(getattr(config, "live_mode", False)),
+                skip_essential_filter=True,
+            )
+        write_csvs = export_policy.wants_per_tf_csv(None)
+
+        from .live_engine import _stage_sets
+
         combined = []
         last_stage = None
         for stage_name, tfs in _stage_sets():
             cfg = replace(config, selected_timeframes=tfs)
 
             export_dir = os.path.join(base_export, stage_name)
-            summary_df, top10, trades_by_tf = optimizer.optimize(cfg, export_dir=export_dir, export_signals=True, export_trades=True)
+            if perf is not None and perf.enabled:
+                with perf.stage(f"gradual:{stage_name}"):
+                    summary_df, top10, trades_by_tf = optimizer.optimize(
+                        cfg, export_dir=export_dir,
+                        export_signals=write_csvs, export_trades=write_csvs,
+                        snapshot=snapshot, perf=perf,
+                        export_mode=export_policy.mode,
+                    )
+            else:
+                summary_df, top10, trades_by_tf = optimizer.optimize(
+                    cfg, export_dir=export_dir,
+                    export_signals=write_csvs, export_trades=write_csvs,
+                    snapshot=snapshot, perf=perf,
+                    export_mode=export_policy.mode,
+                )
 
             best = optimizer.best(summary_df, cfg)
             if best:

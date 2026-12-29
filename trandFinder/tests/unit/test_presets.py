@@ -45,7 +45,8 @@ def test_live_stop_floor_skips_wide_stops() -> None:
     assert out.atr_tp_mult == pytest.approx(3.0)
 
 
-def test_live_envelope_applied_to_regular_presets() -> None:
+def test_live_envelope_applied_to_regular_presets(monkeypatch) -> None:
+    monkeypatch.delenv("LIVE_REGIME_ROUTER", raising=False)
     cfg = _base()
     out = apply_preset_feature_overrides(cfg, "1", live=True)
     assert out.regime_detection_enabled is True
@@ -61,6 +62,58 @@ def test_live_envelope_applied_to_regular_presets() -> None:
     # Loss lock never weakened below the live floor.
     assert out.max_same_direction_losses >= 2
     assert out.direction_lock_minutes >= 60
+
+
+@pytest.mark.parametrize("value", ["0", "false", "no", "off"])
+def test_live_regime_router_can_be_disabled(monkeypatch, value) -> None:
+    monkeypatch.setenv("LIVE_REGIME_ROUTER", value)
+    out = apply_preset_feature_overrides(_base(), "11", live=True)
+    assert out.regime_router_enabled is False
+    # The rest of the live envelope stays intact.
+    assert out.regime_detection_enabled is True
+    assert out.chop_veto_enabled is True
+    assert out.cooldown_enabled is True
+
+
+def test_live_volume_filter_removed_by_default(monkeypatch) -> None:
+    monkeypatch.delenv("LIVE_VOLUME_FILTER", raising=False)
+    cfg = _base(volume_filter={"enabled": True, "volume_sma_period": 20,
+                               "volume_multiplier": 1.2})
+    out = apply_preset_feature_overrides(cfg, "11", live=True)
+    assert out.volume_filter["enabled"] is False
+    # SMA period / multiplier are preserved for a future re-enable.
+    assert out.volume_filter["volume_sma_period"] == 20
+    assert out.volume_filter["volume_multiplier"] == 1.2
+
+
+def test_live_volume_filter_can_be_re_enabled(monkeypatch) -> None:
+    monkeypatch.setenv("LIVE_VOLUME_FILTER", "1")
+    cfg = _base(volume_filter={"enabled": True, "volume_sma_period": 20,
+                               "volume_multiplier": 1.2})
+    out = apply_preset_feature_overrides(cfg, "11", live=True)
+    assert out.volume_filter["enabled"] is True
+
+
+def test_live_slope_accel_removed_by_default(monkeypatch) -> None:
+    monkeypatch.delenv("LIVE_SLOPE_ACCEL_LOOKBACK", raising=False)
+    out = apply_preset_feature_overrides(_base(), "11", live=True)
+    assert out.slope_acceleration_lookback == 0
+
+
+def test_live_slope_accel_env_lookback(monkeypatch) -> None:
+    monkeypatch.setenv("LIVE_SLOPE_ACCEL_LOOKBACK", "3")
+    out = apply_preset_feature_overrides(_base(), "11", live=True)
+    assert out.slope_acceleration_lookback == 3
+
+
+def test_non_live_keeps_volume_and_accel(monkeypatch) -> None:
+    monkeypatch.delenv("LIVE_VOLUME_FILTER", raising=False)
+    monkeypatch.delenv("LIVE_SLOPE_ACCEL_LOOKBACK", raising=False)
+    cfg = _base(volume_filter={"enabled": True, "volume_sma_period": 20,
+                               "volume_multiplier": 1.2})
+    out = apply_preset_feature_overrides(cfg, "11", live=False)
+    assert out.volume_filter["enabled"] is True
+    assert out.slope_acceleration_lookback == 2  # untouched off-live
 
 
 def test_live_envelope_respects_explicit_risk_lock() -> None:

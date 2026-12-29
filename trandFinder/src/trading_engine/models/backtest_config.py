@@ -668,6 +668,43 @@ class BacktestConfig:
     # 0 or negative disables the filter. Env: LIVE_FEED_OPEN_MAX_AGE_MINUTES.
     live_feed_open_max_age_minutes: int = 10
 
+    # ---- Sweep performance / shared cache / parallel workers (75Seconds) ----
+    # sweep_perf_enabled: low-overhead per-scan stage timer + [PERF] summary.
+    #   Env SWEEP_PERF_ENABLED. False disables with negligible overhead.
+    sweep_perf_enabled: bool = True
+    # sweep_shared_cache_enabled: shared per-scan market-data snapshot and
+    #   feature cache (frames, HTF anchors/merges, indicators). Env
+    #   SWEEP_SHARED_CACHE_ENABLED. False forces the legacy per-call compute.
+    sweep_shared_cache_enabled: bool = True
+    # live_backtest_workers: requested worker count for parallel preset
+    #   execution. 1 (default) keeps scans serial.
+    live_backtest_workers: int = 10
+    # parallel_preset_enabled: master opt-in for parallel preset execution
+    #   (experimental; off by default). Env PARALLEL_PRESET_ENABLED.
+    parallel_preset_enabled: bool = False
+    # parallel_worker_max: hard ceiling on effective workers.
+    parallel_worker_max: int = 10
+    # parallel_reserved_cpu_cores: logical CPUs reserved for the live feed /
+    #   main process when admitting parallel workers.
+    parallel_reserved_cpu_cores: int = 4
+    # parallel_reserved_ram_gb: RAM (GB) reserved for the live feed / main
+    #   process when admitting parallel workers.
+    parallel_reserved_ram_gb: float = 24
+    # parallel_snapshot_cache_enabled: persistent worker-local snapshot cache
+    #   keyed by snapshot revision.
+    parallel_snapshot_cache_enabled: bool = True
+    # sweep_export_mode: full | summary | none. full is the live default
+    #   until the option-bridge/audit contract is signed off; none is
+    #   forbidden in live / option-bridge sessions.
+    sweep_export_mode: str = "full"
+    # replay_export_mode: export mode for HISTORICAL replay sessions
+    #   (SWEEP_EXPORT_MODE wins when both are set).
+    replay_export_mode: str = "full"
+    # sweep_log_profile: verbose | routine. routine suppresses high-volume
+    #   per-bar/per-preset DEBUG (live + replay); TRADING_ENGINE_TRACE=1
+    #   forces verbose.
+    sweep_log_profile: str = "verbose"
+
     # Parameter optimization settings
     num_workers: int = 4  # Number of parallel workers for optimization
     param_ranges: dict = field(default_factory=dict)  # Parameter ranges for optimization
@@ -1147,3 +1184,90 @@ class BacktestConfig:
     # When True, assert all declared dependencies exist in the DataFrame
     # before computing each indicator. Errors on missing deps.
     indicator_dependency_validation: bool = True
+
+    # ---- Improvement plan (Phases 1-4) -------------------------------------
+    # Additive diagnostics / raw-pattern preservation (safe defaults).
+    preserve_raw_patterns: bool = True
+    pattern_diagnostics_enabled: bool = True
+    # New behavior flags (all off by default; legacy parity preserved).
+    pattern_detector_v2_enabled: bool = False
+    signal_decision_engine_enabled: bool = True
+    early_entries_enabled: bool = False
+    pattern_quality_filters_enabled: bool = False
+    raw_candidates_enabled: bool = False
+    config_validation_strict: bool = False
+    strict_htf_conflict_veto: bool = True
+    engulfing_same_session_only: bool = True
+    orb_asof_enabled: bool = True
+
+    # Pattern-eligibility quality thresholds (Phase 4).
+    engulf_min_body_ratio: float = 1.2
+    engulf_strict: bool = False
+    big_body_lookback: int = 10
+    big_body_min_history: int = 10
+    bull_close_location_min: float = 0.75
+    bear_close_location_max: float = 0.25
+    body_position_enabled: bool = False
+    buy_body_above_ema_pct: float = 75.0
+    sell_body_below_ema_pct: float = 75.0
+    body_position_ema_mode: str = "BOTH_EMAS"
+    # Per-filter quality flags (all default off; require
+    # pattern_quality_filters_enabled=True).
+    big_body_historical_baseline_enabled: bool = False
+    big_body_close_location_enabled: bool = False
+    big_body_body_atr_min: float = 0.5
+    pin_bar_quality_enabled: bool = False
+    pin_bar_wick_quality_enabled: bool = False
+    engulfing_quality_enabled: bool = False
+    ema_extension_evidence_enabled: bool = False
+
+    # SignalDecisionEngine stage thresholds / arbitration priority (Phase 3).
+    stage_early_adx_min: float = 15.0
+    stage_confirmed_adx_min: float = 22.0
+    stage_strong_adx_min: float = 25.0
+    candidate_method_priority: List[str] = field(
+        default_factory=lambda: [
+            "CANDLE_PATTERN", "TREND_ENGINE", "BREAKOUT",
+            "PULLBACK", "EMA_CROSSOVER", "PATTERN_FREE",
+        ]
+    )
+
+    # ---- Section 18 runtime compatibility (LIVE / HISTORICAL / PAPER) ------
+    section18_enabled: bool = False
+    execution_mode: str = "paper"  # paper | live_bridge
+    paper_trading: bool = True
+    live_order_execution_enabled: bool = False
+    section18_mtf_timeframes: str = "1,2,3,5"
+    section18_forming_bars: bool = True
+    section18_incremental_indicators: bool = True
+    section18_early_entry: bool = True
+    section18_early_entry_allow_provisional: bool = True
+    section18_early_entry_expiry_bars: int = 3
+    section18_signal_registry: bool = True
+    section18_latency_monitoring: bool = True
+    section18_stale_feed_degradation: bool = True
+    section18_operational_metrics: bool = True
+    section18_shadow_mode: bool = False
+    section18_paper_slippage_points: float = 0.0
+    section18_min_warmup_bars: int = 30
+
+    # ---- Reversal-early entries (late-entry fix; see docs/Download reversal.md) ----
+    # When enabled, at most one entry per fresh EMA-crossover event is
+    # re-instated into the legacy signal path when completed-bar evidence is
+    # strong (engulfing/big-body candle, turning slope, not over-extended)
+    # and every hard safety gate passes.  Quality filters (trend alignment,
+    # volume, market state, regime router) are bypassed for that single bar
+    # only.  Expired crossover events can never be revived.
+    reversal_early_enabled: bool = False
+    # Bars after the crossover during which the event may still fire.
+    reversal_max_cross_age_bars: int = 5
+    # Min candle body in ATR for the raw-candle evidence fallback.
+    reversal_body_atr_min: float = 0.5
+    # Min fast-EMA slope (per bar, in ATR) turning in the entry direction.
+    reversal_min_slope_atr: float = 0.05
+    # Max distance of close from the fast EMA (in ATR) to enter.
+    reversal_max_extension_atr: float = 2.5
+    # Only the first qualifying bar of a crossover event may enter.
+    reversal_one_entry_per_event: bool = True
+    # Hard chop veto still blocks reversal-early entries.
+    reversal_respect_chop_veto: bool = True

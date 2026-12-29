@@ -1,5 +1,5 @@
 import math
-import uuid
+import os
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
@@ -109,7 +109,7 @@ class Trade:
     def generate_trade_id(session_short: str = "", seq: int = 0) -> str:
         if session_short and seq > 0:
             return f"{session_short}_{seq:04d}"
-        return uuid.uuid4().hex[:12]
+        return os.urandom(16).hex()[:12]
 
     @property
     def is_open(self) -> bool:

@@ -11,7 +11,7 @@
     "ema_fast_period":     { "type": "int",   "min": 2,    "max": 200 },
     "ema_slow_period":     { "type": "int",   "min": 3,    "max": 500 },
     "min_slope_degrees":   { "type": "float", "min": 0.0,  "max": 90.0 },
-    "risk_reward_ratio":   { "type": "float", "min": 0.0,  "max": 100.0 },
+    "risk_reward_ratio":   { "type": "float", "min": 0.01, "max": 100.0 },
     "big_body_multiplier": { "type": "float", "min": 0.1,  "max": 10.0 },
     "atr_sl_mult":         { "type": "float", "min": 0.0,  "max": 20.0 },
     "atr_tp_mult":         { "type": "float", "min": 0.0,  "max": 20.0 },
@@ -134,7 +134,101 @@
     "ema_nan_check_post":           { "type": "bool" },
     "indicator_dag_mode":                { "type": "bool" },
     "indicator_freshness_check":         { "type": "bool" },
-    "indicator_dependency_validation":   { "type": "bool" }
+    "indicator_dependency_validation":   { "type": "bool" },
+
+    "sweep_perf_enabled":            { "type": "bool" },
+    "sweep_shared_cache_enabled":    { "type": "bool" },
+    "live_backtest_workers":         { "type": "int", "min": 1, "max": 64 },
+    "parallel_preset_enabled":       { "type": "bool" },
+    "parallel_worker_max":           { "type": "int", "min": 1, "max": 64 },
+    "parallel_reserved_cpu_cores":   { "type": "int", "min": 0, "max": 256 },
+    "parallel_reserved_ram_gb":      { "type": "float", "min": 0.0, "max": 1024.0 },
+    "parallel_snapshot_cache_enabled": { "type": "bool" },
+    "sweep_export_mode": {
+      "type": "str",
+      "allowed": ["full", "summary", "none"]
+    },
+    "replay_export_mode": {
+      "type": "str",
+      "allowed": ["full", "summary", "none"]
+    },
+    "sweep_log_profile": {
+      "type": "str",
+      "allowed": ["verbose", "routine"]
+    },
+
+    "live_chop_veto_max_chop": { "type": "float", "min": 0.0, "max": 1000.0 },
+    "chop_veto_enabled": { "type": "bool" },
+    "preserve_raw_patterns": { "type": "bool" },
+    "pattern_diagnostics_enabled": { "type": "bool" },
+    "pattern_detector_v2_enabled": { "type": "bool" },
+    "signal_decision_engine_enabled": { "type": "bool" },
+    "early_entries_enabled": { "type": "bool" },
+    "pattern_quality_filters_enabled": { "type": "bool" },
+    "raw_candidates_enabled": { "type": "bool" },
+    "config_validation_strict": { "type": "bool" },
+    "strict_htf_conflict_veto": { "type": "bool" },
+    "engulfing_same_session_only": { "type": "bool" },
+    "orb_asof_enabled": { "type": "bool" },
+    "engulf_min_body_ratio": { "type": "float", "min": 0.01, "max": 100.0 },
+    "engulf_strict": { "type": "bool" },
+    "big_body_lookback": { "type": "int", "min": 1, "max": 500 },
+    "big_body_min_history": { "type": "int", "min": 1, "max": 500 },
+    "bull_close_location_min": { "type": "float", "min": 0.0, "max": 1.0 },
+    "bear_close_location_max": { "type": "float", "min": 0.0, "max": 1.0 },
+    "body_position_enabled": { "type": "bool" },
+    "buy_body_above_ema_pct": { "type": "float", "min": 0.0, "max": 100.0 },
+    "sell_body_below_ema_pct": { "type": "float", "min": 0.0, "max": 100.0 },
+    "body_position_ema_mode": {
+      "type": "str",
+      "allowed": ["FAST_ONLY", "SLOW_ONLY", "BOTH_EMAS", "EITHER_EMA"]
+    },
+    "big_body_historical_baseline_enabled": { "type": "bool" },
+    "big_body_close_location_enabled": { "type": "bool" },
+    "big_body_body_atr_min": { "type": "float", "min": 0.0, "max": 100.0 },
+    "pin_bar_quality_enabled": { "type": "bool" },
+    "pin_bar_wick_quality_enabled": { "type": "bool" },
+    "engulfing_quality_enabled": { "type": "bool" },
+    "ema_extension_evidence_enabled": { "type": "bool" },
+    "stage_early_adx_min": { "type": "float", "min": 0.0, "max": 100.0 },
+    "stage_confirmed_adx_min": { "type": "float", "min": 0.0, "max": 100.0 },
+    "stage_strong_adx_min": { "type": "float", "min": 0.0, "max": 100.0 },
+    "candidate_method_priority": {
+      "type": "list",
+      "allowed_items": [
+        "CANDLE_PATTERN",
+        "TREND_ENGINE",
+        "BREAKOUT",
+        "PULLBACK",
+        "EMA_CROSSOVER",
+        "PATTERN_FREE"
+      ]
+    },
+
+    "section18_enabled": { "type": "bool" },
+    "execution_mode": { "type": "str", "allowed": ["paper", "live_bridge"] },
+    "paper_trading": { "type": "bool" },
+    "live_order_execution_enabled": { "type": "bool" },
+    "section18_mtf_timeframes": { "type": "str" },
+    "section18_forming_bars": { "type": "bool" },
+    "section18_incremental_indicators": { "type": "bool" },
+    "section18_early_entry": { "type": "bool" },
+    "section18_early_entry_allow_provisional": { "type": "bool" },
+    "section18_early_entry_expiry_bars": { "type": "int", "min": 1, "max": 1000 },
+    "section18_signal_registry": { "type": "bool" },
+    "section18_latency_monitoring": { "type": "bool" },
+    "section18_stale_feed_degradation": { "type": "bool" },
+    "section18_operational_metrics": { "type": "bool" },
+    "section18_shadow_mode": { "type": "bool" },
+    "section18_paper_slippage_points": { "type": "float", "min": 0.0, "max": 10000.0 },
+    "section18_min_warmup_bars": { "type": "int", "min": 1, "max": 100000 },
+    "reversal_early_enabled": { "type": "bool" },
+    "reversal_max_cross_age_bars": { "type": "int", "min": 1, "max": 100 },
+    "reversal_body_atr_min": { "type": "float", "min": 0.0, "max": 100.0 },
+    "reversal_min_slope_atr": { "type": "float", "min": 0.0, "max": 100.0 },
+    "reversal_max_extension_atr": { "type": "float", "min": 0.0, "max": 1000.0 },
+    "reversal_one_entry_per_event": { "type": "bool" },
+    "reversal_respect_chop_veto": { "type": "bool" }
   },
 
   "cross_parameter_rules": {
@@ -275,6 +369,18 @@
       "check": "risk_reward_ratio > 0 and atr_sl_mult > 0 and abs((atr_tp_mult / atr_sl_mult) - risk_reward_ratio) > 0.5",
       "level": "warning",
       "message": "risk_reward_ratio={risk_reward_ratio} does not match ATR ratio atr_tp/atr_sl={atr_tp_div_atr_sl:.2f} -- legacy and ATR settings are inconsistent"
+    },
+    "early_entries_requires_section18_early_entry": {
+      "condition": "early_entries_enabled == True",
+      "check": "section18_early_entry == False",
+      "level": "error",
+      "message": "early_entries_enabled=True requires section18_early_entry=True (Section 18 early-entry policy)"
+    },
+    "body_position_requires_quality_filters": {
+      "condition": "body_position_enabled == True",
+      "check": "pattern_quality_filters_enabled == False",
+      "level": "warning",
+      "message": "body_position_enabled=True has no effect unless pattern_quality_filters_enabled=True"
     }
   }
 }

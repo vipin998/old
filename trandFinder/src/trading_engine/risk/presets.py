@@ -257,10 +257,34 @@ def apply_preset_feature_overrides(cfg, preset_key, live=False):
         # default (0-2 losses / 0-60 minutes) up to the live floor.
         _lock_losses = int(getattr(cfg, "max_same_direction_losses", 0) or 0)
         _lock_minutes = int(getattr(cfg, "direction_lock_minutes", 0) or 0)
+        # Volume confirmation and slope-acceleration are REMOVED from the
+        # live path by default (user-requested 2026-12-29): on the IDX_I
+        # feed volume is estimated/noisy and the acceleration gate adds
+        # latency (it blocks the early bars of every reversal while the
+        # slope decelerates).  LIVE_VOLUME_FILTER=1 re-enables the
+        # prompt-loaded volume filter; LIVE_SLOPE_ACCEL_LOOKBACK=2+ re-enables
+        # the acceleration gate with that lookback.
+        _vol_gate = dict(getattr(cfg, "volume_filter", {}) or {})
+        _vol_gate["enabled"] = str(
+            os.getenv("LIVE_VOLUME_FILTER", "0") or "0"
+        ).strip().lower() not in ("0", "false", "no", "off")
         cfg = replace(
             cfg,
             regime_detection_enabled=True,
-            regime_router_enabled=True,
+            # Counter-regime entry router: on by default in live mode, but
+            # env-overridable (LIVE_REGIME_ROUTER=0 disables it).
+            regime_router_enabled=(
+                str(os.getenv("LIVE_REGIME_ROUTER", "1") or "1")
+                .strip().lower() not in ("0", "false", "no", "off")
+            ),
+            # Early reversal entries (late-entry fix): OFF by default;
+            # LIVE_EARLY_ENTRIES=1 re-instates at most one entry per fresh
+            # EMA-crossover event when candle evidence is strong and all hard
+            # safety gates pass.  See docs/Download reversal.md.
+            reversal_early_enabled=(
+                str(os.getenv("LIVE_EARLY_ENTRIES", "0") or "0")
+                .strip().lower() not in ("0", "false", "no", "off")
+            ),
             regime_scalp_only_in_range=False,
             regime_require_valid_entry=False,
             trend_engine_enabled=False,
@@ -274,6 +298,11 @@ def apply_preset_feature_overrides(cfg, preset_key, live=False):
             breakout_use_fractal_levels=True,
             pullback_require_established_trend=True,
             # Live tuning knobs (env-overridable):
+            #  - regime router: LIVE_REGIME_ROUTER=0 disables the
+            #    counter-regime entry veto (no longs in a confirmed
+            #    downtrend, no shorts in a confirmed uptrend).
+            #  - volume confirmation: REMOVED by default; LIVE_VOLUME_FILTER=1
+            #    re-enables the prompt-loaded volume filter.
             #  - rolling-chop entry veto (0 disables): suppress NEW entries
             #    when the rolling chop ratio exceeds this. The ratio is
             #    sum|dClose| / (rolling high-low range) over
@@ -286,7 +315,9 @@ def apply_preset_feature_overrides(cfg, preset_key, live=False):
             #    oscillating (whipsaw) bars.
             #  - session entry window [start, end) IST: entries only inside.
             #  - index volume relaxation: IDX_I volume is noisy/estimated;
-            #    < 1 lowers the volume-confirmation threshold for INDEX runs.
+            #    < 1 lowers the volume-confirmation threshold for INDEX runs
+            #    (only relevant when LIVE_VOLUME_FILTER=1).
+            volume_filter=_vol_gate,
             live_chop_veto_max_chop=float(os.getenv("LIVE_CHOP_VETO_MAX", "5.0") or "5.0"),
             session_entry_start=str(os.getenv("LIVE_SESSION_ENTRY_START", "09:30") or ""),
             session_entry_end=str(os.getenv("LIVE_SESSION_ENTRY_END", "15:15") or ""),
@@ -351,14 +382,16 @@ def apply_preset_feature_overrides(cfg, preset_key, live=False):
         )
 
     # ---- Slope-acceleration lookback (live tuning knob, all presets) ----
-    # Current-bar slope vs the mean of the previous N bars. Larger N = a
-    # smoother momentum gate (fewer noisy kills). Only applied when set.
+    # REMOVED by default (0 disables the acceleration gate - it blocks the
+    # early bars of every reversal while the fast slope decelerates, which is
+    # exactly the late-entry latency).  Set LIVE_SLOPE_ACCEL_LOOKBACK=2+ to
+    # re-enable with that lookback; larger N = smoother momentum gate.
     if live and key != "6":
-        _accel_raw = str(os.getenv("LIVE_SLOPE_ACCEL_LOOKBACK", "") or "").strip()
+        _accel_raw = str(os.getenv("LIVE_SLOPE_ACCEL_LOOKBACK", "0") or "0").strip()
         if _accel_raw:
             try:
                 cfg = replace(
-                    cfg, slope_acceleration_lookback=max(1, int(float(_accel_raw))))
+                    cfg, slope_acceleration_lookback=max(0, int(float(_accel_raw))))
             except ValueError:
                 pass
 

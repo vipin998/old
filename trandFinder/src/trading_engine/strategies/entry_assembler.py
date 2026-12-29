@@ -22,6 +22,14 @@ import logging
 import numpy as np
 import pandas as pd
 
+from trading_engine.utils.guards import (
+    get_nonnegative_float,
+    get_nonnegative_int,
+    get_positive_float,
+    get_positive_int,
+    resolve_config_value,
+)
+
 _log = logging.getLogger(__name__)
 
 
@@ -53,7 +61,10 @@ class EntryAssembler:
 
         # 1. EMA Crossover Entry — fast EMA crosses above/below slow EMA
         if bool(getattr(config, "allow_crossover_entry", False)):
-            _xs_min = float(getattr(config, "crossover_min_slope", 0.0) or 0.0)
+            _xs_min = resolve_config_value(
+                config, "crossover_min_slope", 0.0, get_nonnegative_float,
+                float(getattr(config, "crossover_min_slope", 0.0) or 0.0),
+            )
             _fast_above = (df["ema_fast"] > df["ema_slow"]).astype(bool)
             _fast_below = (df["ema_fast"] < df["ema_slow"]).astype(bool)
             _prev_above = _fast_above.shift(1, fill_value=False).astype(bool)
@@ -70,7 +81,10 @@ class EntryAssembler:
 
         # 2. Pullback Entry — price pulls back to EMA in established trend
         if bool(getattr(config, "allow_pullback_entry", False)):
-            _pb_dist = float(getattr(config, "pullback_max_distance_atr", 0.5) or 0.5)
+            _pb_dist = resolve_config_value(
+                config, "pullback_max_distance_atr", 0.5, get_nonnegative_float,
+                float(getattr(config, "pullback_max_distance_atr", 0.5) or 0.5),
+            )
             _was_above = (df["close"] > df["ema_fast"]).shift(1).fillna(False)
             _dipped = (df["low"] <= df["ema_fast"] + df["atr"] * _pb_dist) & _was_above
             _bounced = df["close"] > df["ema_fast"]
@@ -84,7 +98,10 @@ class EntryAssembler:
             # bars. Without this, pullback entries fire at the very start of a
             # tentative move (or inside a range) and get stopped out by noise.
             if bool(getattr(config, "pullback_require_established_trend", False)):
-                _pb_n = max(1, int(getattr(config, "pullback_min_trend_bars", 3) or 3))
+                _pb_n = max(1, resolve_config_value(
+                    config, "pullback_min_trend_bars", 3, get_nonnegative_int,
+                    int(getattr(config, "pullback_min_trend_bars", 3) or 3),
+                ))
                 _est_up = (
                     (df["ema_fast_slope_deg"] > 0)
                     .rolling(_pb_n, min_periods=_pb_n).sum() >= _pb_n
@@ -108,7 +125,10 @@ class EntryAssembler:
                 # data is used and the lag matches what live trading sees.
                 # Strict pivots (no ties): high[i] must exceed the k bars on
                 # each side, otherwise a flat range marks every bar a pivot.
-                _k = max(1, int(getattr(config, "breakout_fractal_lookback", 2) or 2))
+                _k = max(1, resolve_config_value(
+                    config, "breakout_fractal_lookback", 2, get_positive_int,
+                    int(getattr(config, "breakout_fractal_lookback", 2) or 2),
+                ))
                 _prev_hi = df["high"].rolling(_k, min_periods=_k).max().shift(1)
                 # max of high[i+1 .. i+k], computed without a negative shift:
                 # reverse, rolling-max, shift forward, reverse back.
@@ -128,7 +148,10 @@ class EntryAssembler:
                 _r_high = df["high"].where(_sw_high.shift(_k).fillna(False)).ffill()
                 _r_low = df["low"].where(_sw_low.shift(_k).fillna(False)).ffill()
             else:
-                _bb_lk = int(getattr(config, "breakout_lookback_bars", 5) or 5)
+                _bb_lk = resolve_config_value(
+                    config, "breakout_lookback_bars", 5, get_positive_int,
+                    int(getattr(config, "breakout_lookback_bars", 5) or 5),
+                )
                 _r_high = df["high"].rolling(_bb_lk, min_periods=_bb_lk).max().shift(1)
                 _r_low = df["low"].rolling(_bb_lk, min_periods=_bb_lk).min().shift(1)
             _entry_blong = up & (df["high"] > _r_high) & (df["close"] > df["open"])
@@ -138,7 +161,10 @@ class EntryAssembler:
 
         # 4. Pattern-Free Entry — strong trend without requiring a candle pattern
         if bool(getattr(config, "allow_pattern_free_entry", False)):
-            _sf_mul = float(getattr(config, "pattern_free_strength_mult", 1.5) or 1.5)
+            _sf_mul = resolve_config_value(
+                config, "pattern_free_strength_mult", 1.5, get_positive_float,
+                float(getattr(config, "pattern_free_strength_mult", 1.5) or 1.5),
+            )
             _strong = df["ema_fast_slope_deg"].abs() >= min_slope * _sf_mul
 
             # Timeframe gate: pattern-free entries are a micro-trend tool.
@@ -158,7 +184,11 @@ class EntryAssembler:
             # the fast EMA. This is the single strongest loss filter in replay.
             # Legacy mode skips it: the original live generator fired pattern-
             # free entries at extensions up to ~3 ATR.
-            _pf_max_ext = float(getattr(config, "pattern_free_max_extension_atr", 1.5) or 0.0)
+            _pf_max_ext = resolve_config_value(
+                config, "pattern_free_max_extension_atr", 1.5,
+                get_nonnegative_float,
+                float(getattr(config, "pattern_free_max_extension_atr", 1.5) or 0.0),
+            )
             if _pf_max_ext > 0 and not bool(getattr(config, "legacy_entry_mode", False)):
                 _atr_safe = df["atr"].replace(0, np.nan)
                 _ext_long = (df["close"] - df["ema_fast"]) / _atr_safe
@@ -205,6 +235,61 @@ class EntryAssembler:
                 int(long_entry.sum()), int(short_entry.sum()),
             )
 
+        # Publish pre-restriction masks on the shared context so the regime
+        # restriction stage can live in its own behavior-preserving method
+        # (Phase 2.2).
+        ctx.long_entry = long_entry
+        ctx.short_entry = short_entry
+        ctx.entry_methods = {
+            "xlong": _entry_xlong, "xshort": _entry_xshort,
+            "plong": _entry_plong, "pshort": _entry_pshort,
+            "blong": _entry_blong, "bshort": _entry_bshort,
+            "slong": _entry_slong, "sshort": _entry_sshort,
+        }
+        return EntryAssembler._apply_regime_restrictions(ctx)
+
+    @staticmethod
+    def _record_veto(ctx, code, blocked_mask=None, conditions=None):
+        """Record a restriction's blocked bars and active condition masks."""
+        if blocked_mask is not None:
+            _b = blocked_mask.fillna(False).astype(bool)
+            _prev = ctx.veto_reasons.get(code)
+            ctx.veto_reasons[code] = _b if _prev is None else (_prev | _b)
+        for _key, _mask in (conditions or {}).items():
+            _a = _mask.fillna(False).astype(bool)
+            _prev = ctx.veto_conditions.get(_key)
+            ctx.veto_conditions[_key] = _a if _prev is None else (_prev | _a)
+
+    @staticmethod
+    def _apply_regime_restrictions(ctx):
+        """Apply the regime router/chop/lunch/trend-engine restrictions.
+
+        Extracted verbatim from ``apply`` (behavior-preserving); each
+        restriction additionally records its blocked bars in
+        ``ctx.veto_reasons`` and, where direction-agnostic, its active
+        condition mask in ``ctx.veto_conditions``.
+        """
+        df = ctx.df
+        config = ctx.config
+        long_entry = ctx.long_entry
+        short_entry = ctx.short_entry
+        _entry_xlong = ctx.entry_methods.get(
+            "xlong", pd.Series(False, index=df.index))
+        _entry_xshort = ctx.entry_methods.get(
+            "xshort", pd.Series(False, index=df.index))
+        _entry_plong = ctx.entry_methods.get(
+            "plong", pd.Series(False, index=df.index))
+        _entry_pshort = ctx.entry_methods.get(
+            "pshort", pd.Series(False, index=df.index))
+        _entry_blong = ctx.entry_methods.get(
+            "blong", pd.Series(False, index=df.index))
+        _entry_bshort = ctx.entry_methods.get(
+            "bshort", pd.Series(False, index=df.index))
+        _entry_slong = ctx.entry_methods.get(
+            "slong", pd.Series(False, index=df.index))
+        _entry_sshort = ctx.entry_methods.get(
+            "sshort", pd.Series(False, index=df.index))
+
         # === REGIME DETECTION / TREND ENGINE (preset 32 "Trend Ignition") ===
         _regime_on = bool(getattr(config, "regime_detection_enabled", False))
         # Trend-entry masks are defined even when the regime engine is off so
@@ -217,7 +302,8 @@ class EntryAssembler:
             from ..indicators.regime import compute_regime_features
 
             df = compute_regime_features(df, config).reset_index(drop=True)
-            # Re-align the local entry masks with the (possibly re-indexed) df.
+            # Re-align the local entry masks (and ctx.entry_methods) with the
+            # (possibly re-indexed) df.
             for _mask_name in ("long_entry", "short_entry",
                                "_entry_xlong", "_entry_xshort",
                                "_entry_plong", "_entry_pshort",
@@ -225,6 +311,9 @@ class EntryAssembler:
                                "_entry_slong", "_entry_sshort"):
                 _m = locals()[_mask_name]
                 _m.index = df.index
+            for _k, _m in ctx.entry_methods.items():
+                if _m is not None:
+                    _m.index = df.index
 
             _regime_valid = df["regime_valid"].fillna(False).astype(bool)
             _regime_dir = pd.to_numeric(
@@ -233,13 +322,31 @@ class EntryAssembler:
 
             # ---- Router: block counter-regime scalp entries ----
             if bool(getattr(config, "regime_router_enabled", True)):
-                long_entry = long_entry & ~(_regime_valid & (_regime_dir == -1))
-                short_entry = short_entry & ~(_regime_valid & (_regime_dir == 1))
+                _router_long = (_regime_valid & (_regime_dir == -1)).fillna(False)
+                _router_short = (_regime_valid & (_regime_dir == 1)).fillna(False)
+                _before_l, _before_s = long_entry, short_entry
+                long_entry = long_entry & ~_router_long
+                short_entry = short_entry & ~_router_short
+                EntryAssembler._record_veto(
+                    ctx, "REGIME_ROUTER",
+                    (_before_l & ~long_entry) | (_before_s & ~short_entry),
+                    {
+                        "REGIME_ROUTER_LONG": _router_long,
+                        "REGIME_ROUTER_SHORT": _router_short,
+                    },
+                )
 
             # ---- Valid-entry gate: no entries until the regime has warmed up ----
             if bool(getattr(config, "regime_require_valid_entry", False)):
+                _req_block = (~_regime_valid).fillna(False)
+                _before_l, _before_s = long_entry, short_entry
                 long_entry = long_entry & _regime_valid
                 short_entry = short_entry & _regime_valid
+                EntryAssembler._record_veto(
+                    ctx, "REGIME_REQUIRE_VALID",
+                    (_before_l & ~long_entry) | (_before_s & ~short_entry),
+                    {"REGIME_REQUIRE_VALID": _req_block},
+                )
 
             # ---- Chop veto: entry-timeframe ADX/gap chop check ----
             if bool(getattr(config, "chop_veto_enabled", True)):
@@ -247,31 +354,56 @@ class EntryAssembler:
                     _chop_adx = pd.to_numeric(df["exec_adx"], errors="coerce")
                     _chop_gap = pd.to_numeric(
                         df["exec_gap_atr"], errors="coerce").abs()
-                    _chop_adx_max = float(
-                        getattr(config, "regime_exec_adx_chop_max", 20.0) or 20.0)
-                    _chop_gap_max = float(
-                        getattr(config, "regime_exec_gap_atr_chop", 0.30) or 0.30)
+                    _chop_adx_max = resolve_config_value(
+                        config, "regime_exec_adx_chop_max", 20.0,
+                        get_nonnegative_float,
+                        float(getattr(config, "regime_exec_adx_chop_max", 20.0) or 20.0),
+                    )
+                    _chop_gap_max = resolve_config_value(
+                        config, "regime_exec_gap_atr_chop", 0.30,
+                        get_nonnegative_float,
+                        float(getattr(config, "regime_exec_gap_atr_chop", 0.30) or 0.30),
+                    )
                 else:
                     _chop_adx = pd.to_numeric(df["regime_adx"], errors="coerce")
                     _chop_gap = pd.to_numeric(
                         df["regime_gap_atr"], errors="coerce").abs()
-                    _chop_adx_max = float(
-                        getattr(config, "regime_adx_chop_max", 18.0) or 18.0)
-                    _chop_gap_max = float(
-                        getattr(config, "regime_gap_atr_chop", 0.15) or 0.15)
+                    _chop_adx_max = resolve_config_value(
+                        config, "regime_adx_chop_max", 18.0,
+                        get_nonnegative_float,
+                        float(getattr(config, "regime_adx_chop_max", 18.0) or 18.0),
+                    )
+                    _chop_gap_max = resolve_config_value(
+                        config, "regime_gap_atr_chop", 0.15,
+                        get_nonnegative_float,
+                        float(getattr(config, "regime_gap_atr_chop", 0.15) or 0.15),
+                    )
                 _chop = (
                     _regime_valid
                     & (_chop_adx < _chop_adx_max)
                     & (_chop_gap < _chop_gap_max)
                 ).fillna(False)
+                _before_l, _before_s = long_entry, short_entry
                 long_entry = long_entry & ~_chop
                 short_entry = short_entry & ~_chop
+                EntryAssembler._record_veto(
+                    ctx, "CHOP_VETO",
+                    (_before_l & ~long_entry) | (_before_s & ~short_entry),
+                    {"CHOP_VETO": _chop},
+                )
 
             # ---- Scalp-only-in-range: trend regimes only trade the trend engine ----
             if bool(getattr(config, "regime_scalp_only_in_range", False)):
-                _scalp_ok = (~_regime_valid) | (_regime_name == "RANGE")
+                _scalp_ok = ((~_regime_valid) | (_regime_name == "RANGE")).fillna(False)
+                _scalp_block = ~_scalp_ok
+                _before_l, _before_s = long_entry, short_entry
                 long_entry = long_entry & _scalp_ok
                 short_entry = short_entry & _scalp_ok
+                EntryAssembler._record_veto(
+                    ctx, "SCALP_ONLY_RANGE",
+                    (_before_l & ~long_entry) | (_before_s & ~short_entry),
+                    {"SCALP_ONLY_RANGE": _scalp_block},
+                )
 
             # ---- Lunch block: no RANGE scalps during the midday chop window ----
             if bool(getattr(config, "regime_lunch_block_enabled", True)):
@@ -285,9 +417,15 @@ class EntryAssembler:
                 _lunch_block = (
                     (_t >= _lb_start) & (_t < _lb_end)
                     & _regime_valid & (_regime_name == "RANGE")
-                )
+                ).fillna(False)
+                _before_l, _before_s = long_entry, short_entry
                 long_entry = long_entry & ~_lunch_block
                 short_entry = short_entry & ~_lunch_block
+                EntryAssembler._record_veto(
+                    ctx, "LUNCH_BLOCK",
+                    (_before_l & ~long_entry) | (_before_s & ~short_entry),
+                    {"LUNCH_BLOCK": _lunch_block},
+                )
 
             # === TREND ENGINE ENTRIES (exempt from the vetoes above) ===
             if bool(getattr(config, "trend_engine_enabled", True)):
@@ -331,8 +469,11 @@ class EntryAssembler:
 
                 # 3. Pullback to the regime slow EMA + continuation close.
                 if bool(getattr(config, "trend_pullback_entry", True)):
-                    _pb_atr = float(
-                        getattr(config, "trend_pullback_atr", 0.25) or 0.25)
+                    _pb_atr = resolve_config_value(
+                        config, "trend_pullback_atr", 0.25,
+                        get_nonnegative_float,
+                        float(getattr(config, "trend_pullback_atr", 0.25) or 0.25),
+                    )
                     _pb_l = (
                         _up_regime
                         & (_prev_close < df["regime_ema_slow"])

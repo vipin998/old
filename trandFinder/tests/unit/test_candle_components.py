@@ -199,3 +199,83 @@ def test_tick_csv_writer_header_flush_and_close(tmp_path) -> None:
     lines = path.read_text(encoding="utf-8").splitlines()
     assert lines[0] == ",".join(LIVE_TICK_COLUMNS)
     assert len(lines) == 102  # header + 101 ticks
+
+
+# ------------------------------------------------------ pattern OHLC/ATR guards
+
+
+def _pattern_frame(rows):
+    from trading_engine.models.backtest_config import BacktestConfig
+
+    df = pd.DataFrame(
+        rows, columns=["open", "high", "low", "close", "atr", "ema_fast"]
+    )
+    df.insert(
+        0,
+        "datetime",
+        pd.date_range(
+            "2026-01-05 09:15", periods=len(df), freq="1min", tz=IST
+        ),
+    )
+    cfg = BacktestConfig(
+        symbol="NIFTY", start_date="2026-01-05", end_date="2026-01-05"
+    )
+    return df, cfg
+
+
+def test_pattern_detector_invalid_ohlc_blocks_patterns_and_flags_reason() -> None:
+    from trading_engine.strategies.pattern_detector import PatternDetector
+
+    # Valid bullish pin row followed by geometry matches with broken OHLC.
+    rows = [
+        (100.0, 101.2, 95.0, 101.0, 1.0, 100.0),   # valid pin
+        (100.0, 100.5, 95.0, 101.0, 1.0, 100.0),   # high < max(open, close)
+        # low > min(open, close) while still a geometric big body
+        (100.0, 104.5, 100.5, 104.0, 1.0, 104.0),
+        (100.0, 101.2, 95.0, float("nan"), 1.0, 100.0),  # non-finite close
+    ]
+    df, cfg = _pattern_frame(rows)
+    out = PatternDetector.detect(df, cfg)
+
+    assert bool(out.loc[0, "ohlc_valid"]) is True
+    assert out.loc[0, "bullish_pattern"] == "Bullish Pin Bar"
+    assert out.loc[0, "bullish_pattern_rejection_reason"] == ""
+
+    invalid = out.loc[1:, :]
+    assert not invalid["ohlc_valid"].astype(bool).any()
+    assert (invalid["bullish_pattern"] == "").all()
+    assert (invalid["bearish_pattern"] == "").all()
+    assert (invalid["bullish_pattern_raw"] == "").all()
+    assert (invalid["bearish_pattern_raw"] == "").all()
+    assert not invalid["bull_pin_detected"].any()
+    # Rows 1 and 2 still match pattern geometry, so INVALID_OHLC is reported.
+    assert out.loc[1, "bullish_pattern_rejection_reason"] == "INVALID_OHLC"
+    assert out.loc[2, "bullish_pattern_rejection_reason"] == "INVALID_OHLC"
+
+
+def test_pattern_detector_nan_and_zero_atr_block_decisions() -> None:
+    import numpy as np
+
+    from trading_engine.strategies.pattern_detector import PatternDetector
+
+    rows = [
+        (100.0, 101.2, 95.0, 101.0, float("nan"), 100.0),  # NaN ATR
+        (100.0, 101.2, 95.0, 101.0, 0.0, 100.0),           # zero ATR
+        (100.0, 101.2, 95.0, 101.0, np.inf, 100.0),        # inf ATR
+        (100.0, 101.2, 95.0, 101.0, -1.0, 100.0),          # negative ATR
+        (100.0, 101.2, 95.0, 101.0, 1.0, 100.0),           # healthy control
+    ]
+    df, cfg = _pattern_frame(rows)
+    out = PatternDetector.detect(df, cfg)
+
+    assert out["ohlc_valid"].astype(bool).all()
+    # Raw evidence survives but no ATR-invalid bar may keep a legacy label.
+    assert (out.loc[:3, "bullish_pattern_raw"] == "Bullish Pin Bar").all()
+    assert (out.loc[:3, "bullish_pattern"] == "").all()
+    assert (out.loc[:3, "bull_atr_cleared"].astype(bool)).all()
+    assert out.loc[0, "bullish_pattern_rejection_reason"] == "ATR_NOT_READY"
+    assert out.loc[1, "bullish_pattern_rejection_reason"] == "ATR_ZERO"
+    assert out.loc[2, "bullish_pattern_rejection_reason"] == "ATR_NOT_READY"
+    assert out.loc[3, "bullish_pattern_rejection_reason"] == "ATR_NOT_READY"
+    assert out.loc[4, "bullish_pattern"] == "Bullish Pin Bar"
+    assert out.loc[4, "bullish_pattern_rejection_reason"] == ""

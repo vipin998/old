@@ -147,7 +147,12 @@ class TodayFilterMixin:
                 tf_name, len(tdf), len(filtered), today_str,
             )
             trades_by_tf[tf_name] = filtered
-            write_csv_with_metadata(os.path.join(export_dir, f"trades_{tf_name}.csv"), filtered, add_metadata=use_metadata)
+            # summary/none export modes never wrote this file for
+            # non-essential presets; only rewrite files we actually wrote
+            # (full mode always wrote them right before this call).
+            trades_path = os.path.join(export_dir, f"trades_{tf_name}.csv")
+            if os.path.isfile(trades_path):
+                write_csv_with_metadata(trades_path, filtered, add_metadata=use_metadata)
 
             sig_path = os.path.join(export_dir, f"signals_{tf_name}.csv")
             if os.path.isfile(sig_path):

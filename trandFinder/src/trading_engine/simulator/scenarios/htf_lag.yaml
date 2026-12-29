@@ -1,0 +1,26 @@
+scenarios:
+  - id: htf_merge_lag_all_columns
+    description: "All htf*/htf2* columns are shifted by htf_lag_bars before strategy reads them"
+    timeframe: 1min
+    mode: raw
+    sessions:
+      - {date: "2026-01-05", open_label: "09:30", bars: 4}
+    segments:
+      - {type: linear, slope: 0.5, volatility: 0.0}
+    execution:
+      target: optimizer_merge
+      anchor_values:
+        htf_trend: [1, 0, 1, -1]
+        htf_slope: [0.5, -0.25, 0.75, 1.25]
+        htf_strength: [0.8, 0.4, 0.6, 0.9]
+      secondary_values:
+        htf_trend: [-1, 1, -1, 1]
+        htf_slope: [-0.25, 0.5, -0.5, 0.25]
+        htf_strength: [0.3, 0.7, 0.2, 0.8]
+    config:
+      htf_backtest_live_parity: true
+      htf_lag_bars: 1
+    expect:
+      - {predicate: columns_present, columns: [htf_trend, htf_slope, htf_strength, htf2_trend, htf2_slope, htf2_strength]}
+      - {predicate: htf_columns_lagged, lag: 1}
+    covers: [htf.lag.columns, htf.merge]

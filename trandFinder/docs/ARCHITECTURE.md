@@ -66,6 +66,60 @@ answers file ──► answers.py (strip '#', keep blanks) ──► main.py
                                                           execution_state_<date>.json ledger
 ```
 
+## Timestamp convention (canonical for ORB / HTF / look-ahead checks)
+
+- **Bars are right-labelled IST** (`candles/multi_timeframe.py:58-72`,
+  `bucket_label`): `datetime` is the bucket **END** completion label.
+  `bucket_label` matches pandas `resample(..., closed="right", label="right")`,
+  which is what `indicators/regime.py::_resample_ohlcv` uses (and the
+  multi-timeframe resampling in `execution/optimizer_tf.py`).
+- `execution/optimizer_tf.py::_canonical_ist_datetime` normalizes both sides of
+  every `merge_asof` to the same IST-aware nanosecond dtype, so primary and
+  secondary HTF anchors agree with the right-labelled base frame.
+- **As-of rule:** a feature at decision time `T` may only use rows with
+  `datetime <= T` (right label = completion time). ORB `[orb_start, orb_end)`
+  is complete only at the bar labelled `orb_end`, and only when every expected
+  ORB bucket is present (`orb_window_complete`); before that `orb_high`,
+  `orb_low`, `orb_position` are NaN and `orb_available=False`. HTF anchors keep
+  the existing forward lag (`htf_backtest_live_parity=True`, `htf_lag_bars=1`)
+  so every `htf*` / `htf2*` column is shifted before gates read it.
+
+## Signal-pipeline additions (Phases 1–4, shadow/flag first)
+
+Pipeline order in `strategies/ema.py`:
+
+```
+IndicatorEngine.compute
+  → PatternDetector.detect          (legacy labels + additive raw/reasons/guards)
+  → RawCandidateExtractor.extract   (ctx-based; raw per-method candidates, pre-TrendFilters)
+  → funnel.snap("pattern")
+  → TrendFilters.apply → EntryAssembler.apply (regime split + veto reasons) → EntryGates.apply
+  → SignalDecisionEngine.evaluate   (only when signal_decision_engine_enabled=True)
+  → SignalBuilder.apply → ExitPlanner.apply → suppressors (warmup/forming/partial)
+  → SignalDecisionEngine.finalize   (legacy_signal + candidate audit/shadow, never mutates `signal`)
+```
+
+New modules and responsibilities:
+
+| Module | Responsibility | Default / flag |
+|---|---|---|
+| `strategies/candidate_extraction.py` | `RawCandidateExtractor.extract(ctx)` builds raw per-method masks from raw pattern/EMA evidence before restrictive TrendFilters; never mutates legacy masks | `raw_candidates_enabled=False` (also active when decision engine or `section18_shadow_mode` on) |
+| `strategies/signal_decision_engine.py` | `SignalDecisionEngine.evaluate(ctx)` classifies `EntryCandidate`s into `EARLY`/`CONFIRMED`/`STRONG`/`REJECTED`/`NO_SIGNAL`/`NOT_SELECTED`, applies hard-veto invariants + deterministic arbitration (≤1 entry/bar), snaps stage funnel masks, writes additive diagnostic columns; `finalize(ctx)` attaches `legacy_signal` and writes candidate audit + shadow comparison when an output dir is configured | `signal_decision_engine_enabled=False` |
+| `strategies/pattern_eligibility.py` | `PatternEligibilityEvaluator.evaluate(ctx, candidates)` / `compute_evidence(ctx)` applies method-specific Big Body / Pin Bar / Engulfing / body-position / EMA-extension quality filters and publishes evidence columns only under the master flag | `pattern_quality_filters_enabled=False` + per-filter flags |
+| `monitoring/candidate_audit.py` | Append-only JSONL writer with exact 21-field `CANDIDATE_AUDIT_FIELDS`, deterministic `CAND-` ids (`symbol|tf|bar_end|direction|method`), `join_early_entry_state` post-hoc lifecycle join | gated by shadow/decision-engine output dir |
+| `indicators/regime.py` | Five-state `market_state`; right-labelled ORB as-of masking (`orb_high_raw`, `orb_low_raw`, `orb_available`, `orb_window_complete`) | `orb_asof_enabled=True` (validated safe default; legacy branch preserved) |
+| `utils/guards.py` | Typed config getters (`get_nonnegative_float`, `get_positive_float`, `get_nonnegative_int`, `get_positive_int`, `get_boolean`) + `resolve_config_value` strict/shadow bridge | zero semantics preserved; `config_validation_strict=False` default |
+| `utils/validation.py` | Schema validation rejects bool as int/float, wrong list items, invalid enum values, non-finite floats | always on for config validation |
+| `models/backtest_config.py`, `config/schema.json` | All Phase 1–4 config keys, bounds and cross-parameter rules | schema + dataclass agree (canonical `pattern_position_atr_mult=1.5`) |
+| `engine/section18_runtime.py` | Feeds candidate audit from early-entry lifecycle events, keeps stable first-event `bar_end` / `CAND-` id, selective terminal flush; shadow comparison unchanged | existing `section18_shadow_mode` / `signal_decision_engine_enabled` |
+
+Key contracts: `signal_stage` (per-bar quality) is independent of the
+`EarlyEntryState` lifecycle enum (`WATCH`/`READY`/`TRIGGERED`/`CONFIRMED`/
+`REJECTED`/`EXPIRED`; no `STRONG`); hard vetoes force `signal_executable=False`
+even for `EARLY`; `ShadowModeComparator._norm_signal` keeps its six-field
+shape; new CSV columns are additive only and `strip_component_prefixes` leaves
+them intact.
+
 ## Module map (original → new)
 
 | Original (`ema_backtesting_framework`)          | New (`trading_engine`)                  |
@@ -89,6 +143,10 @@ answers file ──► answers.py (strip '#', keep blanks) ──► main.py
 | `src/strategies/indicator_dag.py`               | `indicators/dag.py`                     |
 | `src/strategies/regime_detector.py`             | `indicators/regime.py`                  |
 | `src/strategies/ema_strategy.py`                | `strategies/ema.py`                     |
+| (new, Phase 2 raw candidates)                    | `strategies/candidate_extraction.py`    |
+| (new, Phase 2 candidate audit)                   | `monitoring/candidate_audit.py`         |
+| (new, Phase 3 shadow decision engine)            | `strategies/signal_decision_engine.py`  |
+| (new, Phase 4 quality filters)                   | `strategies/pattern_eligibility.py`     |
 | `src/ui/input_handler.py` (RR presets)          | `risk/presets.py`                       |
 | `src/ui/input_handler.py` (collect)             | `prompts/input.py`                      |
 | `src/services/backtest_service.py`              | `execution/backtester.py`               |

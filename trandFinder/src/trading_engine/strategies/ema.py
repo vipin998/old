@@ -24,15 +24,25 @@ import os
 import numpy as np
 import pandas as pd
 
-from trading_engine.utils.guards import mark_readonly
+from trading_engine.utils.guards import (
+    get_boolean,
+    get_nonnegative_float,
+    get_positive_float,
+    get_positive_int,
+    mark_readonly,
+    resolve_config_value,
+)
 
+from .candidate_extraction import RawCandidateExtractor
 from .entry_assembler import EntryAssembler
 from .entry_gates import EntryGates
 from .exit_planner import ExitPlanner
 from .funnel import Funnel
 from .indicator_engine import IndicatorEngine
 from .pattern_detector import PatternDetector
+from .reversal_early import ReversalEarlyGate
 from .signal_builder import SignalBuilder
+from .signal_decision_engine import SignalDecisionEngine
 from .signal_suppressor import SignalSuppressor
 from .sweep_context import SweepContext
 from .trace_diagnostics import TraceDiagnostics
@@ -98,7 +108,10 @@ class EMAStrategy:
         atr_period = self._resolve_atr_period(config)
 
         max_period = max(fast, slow, atr_period)
-        warmup_mult = int(getattr(config, "nan_guard_min_warmup_mult", 2) or 2)
+        warmup_mult = resolve_config_value(
+            config, "nan_guard_min_warmup_mult", 2, get_positive_int,
+            int(getattr(config, "nan_guard_min_warmup_mult", 2) or 2),
+        )
         min_required = EMAStrategy.min_bars_required(config)
         if len(df) < min_required:
             raise ValueError(
@@ -107,15 +120,24 @@ class EMAStrategy:
                 f"{warmup_mult} warmup multiplier). Increase date range or "
                 f"reduce indicator periods.")
 
-        min_slope = float(config.min_slope_degrees or 30)
+        min_slope = resolve_config_value(
+            config, "min_slope_degrees", 30.0, get_nonnegative_float,
+            float(config.min_slope_degrees or 30),
+        )
         # Per-timeframe slope multiplier: sub-5min TFs need steeper slopes to filter noise
         _tf_val = getattr(config, "timeframe", None)
         if _tf_val and not bool(getattr(config, "legacy_entry_mode", False)):
             _tf_str = _tf_val.value if hasattr(_tf_val, "value") else str(_tf_val)
             _slope_mult = {"1min": 1.3, "2min": 1.2, "3min": 1.15, "5min": 1.1}.get(_tf_str, 1.0)
             min_slope *= _slope_mult
-        rr = float(config.risk_reward_ratio or 2)
-        big_body_mult = float(config.big_body_multiplier or 1.5)
+        rr = resolve_config_value(
+            config, "risk_reward_ratio", 2.0, get_positive_float,
+            float(config.risk_reward_ratio or 2),
+        )
+        big_body_mult = resolve_config_value(
+            config, "big_body_multiplier", 1.5, get_positive_float,
+            float(config.big_body_multiplier or 1.5),
+        )
 
         use_dag = bool(getattr(config, "indicator_dag_mode", False))
         df = IndicatorEngine.compute(df, config, tf_name, fast, slow, atr_period)
@@ -175,6 +197,9 @@ class EMAStrategy:
 
         # ---- Pipeline ----
         ctx.df = PatternDetector.detect(ctx.df, config)
+        # Raw per-method candidates are extracted BEFORE TrendFilters'
+        # restrictive chain (Phase 2.1; additive, never touches legacy masks).
+        ctx = RawCandidateExtractor.extract(ctx)
         ctx.funnel = Funnel(
             _strategy_log.isEnabledFor(logging.DEBUG),
             _pattern_trace_enabled() and _strategy_log.isEnabledFor(logging.DEBUG),
@@ -184,6 +209,17 @@ class EMAStrategy:
         ctx = TrendFilters.apply(ctx)
         ctx = EntryAssembler.apply(ctx)
         ctx = EntryGates.apply(ctx)
+        # Early reversal entries (opt-in, hard gates intact): re-instate at
+        # most one entry per fresh EMA-crossover event with strong candle
+        # evidence, so a confirmed reversal is not held out until the slow
+        # regime/market-state confirmation flips (late-entry fix).
+        if get_boolean(config, "reversal_early_enabled", False):
+            ctx = ReversalEarlyGate.apply(ctx)
+        _decision_engine_on = get_boolean(
+            config, "signal_decision_engine_enabled", False
+        )
+        if _decision_engine_on:
+            ctx = SignalDecisionEngine.evaluate(ctx)
 
         _funnel_line = ctx.funnel.line()
         if _funnel_line is not None:
@@ -320,6 +356,13 @@ class EMAStrategy:
             int((df["signal"] == 1).sum()),
             int((df["signal"] == -1).sum()),
         )
+
+        # Decision-engine shadow finalization: attach final legacy_signal
+        # (after all suppressions) and write candidate audit / shadow compare
+        # only when an output directory is configured.  Never mutates
+        # df["signal"].
+        if _decision_engine_on:
+            ctx = SignalDecisionEngine.finalize(ctx)
 
         # Per-bar pattern decisions: every candidate candle pattern and its
         # outcome (SIGNAL with entry/SL/TP, or blocked with the reason).

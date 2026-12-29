@@ -1,7 +1,6 @@
 import logging
 import os
 import shutil
-import uuid
 from datetime import datetime
 from typing import Optional
 
@@ -13,10 +12,22 @@ SESSION_START = None
 SESSION_SHORT = None
 
 
+def _random_hex(length: int = 12) -> str:
+    """Return random lowercase hex without ``uuid.uuid4``.
+
+    Uses ``os.urandom`` directly; avoids the CPython 3.14.6 big-int bitwise
+    exception seen with ``uuid.uuid4`` on this Windows host.
+    """
+    out = ""
+    while len(out) < int(length):
+        out += os.urandom(16).hex()
+    return out[: int(length)]
+
+
 def init_session():
     global SESSION_ID, SESSION_START, SESSION_SHORT
     if SESSION_ID is None:
-        SESSION_ID = uuid.uuid4().hex[:12]
+        SESSION_ID = _random_hex(12)
         SESSION_START = datetime.now()
         SESSION_SHORT = SESSION_ID[:4]
     return SESSION_ID
@@ -117,13 +128,13 @@ def archive_old_sessions(base: str = "exports",
         if clear_non_session_dirs:
             dest = os.path.join(archive_base, entry)
             if os.path.exists(dest):
-                dest = os.path.join(archive_base, f"{entry}_{uuid.uuid4().hex[:6]}")
+                dest = os.path.join(archive_base, f"{entry}_{_random_hex(6)}")
             shutil.move(entry_path, dest)
             print(f"  [session] Archived old session dir: {entry} -> archive/{os.path.basename(dest)}")
         elif entry.startswith("backtest_") and "_" in entry:
             dest = os.path.join(archive_base, entry)
             if os.path.exists(dest):
-                dest = os.path.join(archive_base, f"{entry}_{uuid.uuid4().hex[:6]}")
+                dest = os.path.join(archive_base, f"{entry}_{_random_hex(6)}")
             shutil.move(entry_path, dest)
             print(f"  [session] Archived old session dir: {entry} -> archive/{os.path.basename(dest)}")
 

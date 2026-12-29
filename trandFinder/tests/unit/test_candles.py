@@ -129,3 +129,34 @@ def test_store_warmup_and_bars_merge_keep_warmup(tmp_path) -> None:
     assert len(merged) == 2
     assert merged.iloc[0]["open"] == pytest.approx(10.0)
     assert merged.iloc[1]["open"] == pytest.approx(10.1)
+
+
+def test_malformed_stored_bar_is_rejected_by_pattern_detector(tmp_path) -> None:
+    from trading_engine.strategies.pattern_detector import PatternDetector
+
+    store = LiveBarStore(str(tmp_path), config=_config(), logger=None)
+    ts0 = pd.Timestamp("2026-01-05 09:15:00").tz_localize("Asia/Kolkata")
+    ts1 = pd.Timestamp("2026-01-05 09:16:00").tz_localize("Asia/Kolkata")
+    # First bar is a valid bullish pin; second bar has high < max(open, close).
+    store.append_bar({
+        "datetime": ts0, "open": 100.0, "high": 101.2, "low": 95.0,
+        "close": 101.0, "volume": 100.0, "volume_quality": 1.0,
+    })
+    store.append_bar({
+        "datetime": ts1, "open": 100.0, "high": 100.5, "low": 95.0,
+        "close": 101.0, "volume": 100.0, "volume_quality": 1.0,
+    })
+    bars = store.live_bars_df()
+    bars["atr"] = [1.0, 1.0]
+    bars["ema_fast"] = [100.0, 100.0]
+    out = PatternDetector.detect(bars, _config())
+
+    assert bool(out.loc[0, "ohlc_valid"]) is True
+    assert out.loc[0, "bullish_pattern"] == "Bullish Pin Bar"
+    assert bool(out.loc[0, "bull_pin_detected"]) is True
+
+    assert bool(out.loc[1, "ohlc_valid"]) is False
+    assert out.loc[1, "bullish_pattern"] == ""
+    assert out.loc[1, "bullish_pattern_raw"] == ""
+    assert bool(out.loc[1, "bull_pin_detected"]) is False
+    assert out.loc[1, "bullish_pattern_rejection_reason"] == "INVALID_OHLC"

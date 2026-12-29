@@ -1,9 +1,144 @@
+import logging
+import math
 import warnings
 
 import numpy as np
 import pandas as pd
 
 _GLOBAL_STATE: dict = {}
+_config_log = logging.getLogger(__name__)
+
+
+def _is_missing(raw) -> bool:
+    """None / empty-string are treated as missing and use the default."""
+    if raw is None:
+        return True
+    if isinstance(raw, str) and raw.strip() == "":
+        return True
+    return False
+
+
+def _raw_value(config, key, default):
+    if config is None:
+        return default
+    return getattr(config, key, default)
+
+
+def get_nonnegative_float(config, key, default):
+    """Typed config getter: finite float >= 0 (0 is a valid, explicit value)."""
+    raw = _raw_value(config, key, default)
+    if _is_missing(raw):
+        raw = default
+    if isinstance(raw, bool):
+        raise ValueError(f"{key} must be a finite nonnegative float (got bool {raw!r})")
+    try:
+        value = float(str(raw).strip()) if isinstance(raw, str) else float(raw)
+    except (TypeError, ValueError):
+        raise ValueError(f"{key} must be a finite nonnegative float (got {raw!r})") from None
+    if not math.isfinite(value) or value < 0:
+        raise ValueError(f"{key} must be a finite nonnegative float (got {raw!r})")
+    return value
+
+
+def get_positive_float(config, key, default):
+    """Typed config getter: finite float > 0."""
+    raw = _raw_value(config, key, default)
+    if _is_missing(raw):
+        raw = default
+    if isinstance(raw, bool):
+        raise ValueError(f"{key} must be a finite positive float (got bool {raw!r})")
+    try:
+        value = float(str(raw).strip()) if isinstance(raw, str) else float(raw)
+    except (TypeError, ValueError):
+        raise ValueError(f"{key} must be a finite positive float (got {raw!r})") from None
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError(f"{key} must be a finite positive float (got {raw!r})")
+    return value
+
+
+def get_nonnegative_int(config, key, default):
+    """Typed config getter: integer >= 0 (0 is a valid, explicit value)."""
+    raw = _raw_value(config, key, default)
+    if _is_missing(raw):
+        raw = default
+    if isinstance(raw, bool):
+        raise ValueError(f"{key} must be a nonnegative integer (got bool {raw!r})")
+    try:
+        if isinstance(raw, str):
+            text = raw.strip()
+            value_f = float(text)
+            value = int(value_f)
+            if value_f != value:
+                raise ValueError
+        elif isinstance(raw, float):
+            value = int(raw)
+            if raw != value:
+                raise ValueError
+        else:
+            value = int(raw)
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError(f"{key} must be a nonnegative integer (got {raw!r})") from None
+    if value < 0:
+        raise ValueError(f"{key} must be a nonnegative integer (got {raw!r})")
+    return value
+
+
+def get_positive_int(config, key, default):
+    """Typed config getter: integer > 0."""
+    value = get_nonnegative_int(config, key, default)
+    if value <= 0:
+        raise ValueError(f"{key} must be a positive integer (got {value!r})")
+    return value
+
+
+def get_boolean(config, key, default):
+    """Typed config getter: bool (coerces 'true'/'1'/'false'/'0'/0/1)."""
+    raw = _raw_value(config, key, default)
+    if _is_missing(raw):
+        raw = default
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        if raw == 0:
+            return False
+        if raw == 1:
+            return True
+        raise ValueError(f"{key} must be a boolean (got {raw!r})")
+    if isinstance(raw, str):
+        text = raw.strip().lower()
+        if text in ("true", "1", "yes", "y", "on"):
+            return True
+        if text in ("false", "0", "no", "n", "off"):
+            return False
+    raise ValueError(f"{key} must be a boolean (got {raw!r})")
+
+
+def resolve_config_value(config, key, default, getter, legacy_value):
+    """Apply a typed getter behind ``config_validation_strict``.
+
+    Strict mode returns the typed/coerced value (raising on invalid input).
+    Non-strict mode keeps the legacy ``or default`` result and logs a warning
+    whenever the strict interpretation differs from it, so latent config bugs
+    are visible without changing live behavior.
+    """
+    strict = get_boolean(config, "config_validation_strict", False)
+    if strict:
+        return getter(config, key, default)
+    raw = _raw_value(config, key, default)
+    try:
+        strict_value = getter(config, key, default)
+    except (TypeError, ValueError) as exc:
+        _config_log.warning(
+            "[config-shadow] field=%s raw=%r legacy=%r strict=ERROR(%s)",
+            key, raw, legacy_value, exc,
+        )
+        return legacy_value
+    if strict_value != legacy_value:
+        _config_log.warning(
+            "[config-shadow] field=%s raw=%r legacy=%r strict=%r",
+            key, raw, legacy_value, strict_value,
+        )
+    return legacy_value
 
 
 def setup_pandas_strict_mode(config):

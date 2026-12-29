@@ -13,6 +13,11 @@ import logging
 import numpy as np
 import pandas as pd
 
+from trading_engine.utils.guards import (
+    get_nonnegative_float,
+    resolve_config_value,
+)
+
 _log = logging.getLogger(__name__)
 
 
@@ -204,7 +209,10 @@ class EntryGates:
         # Applies to every entry path (it sits after the direction gate and
         # the trend-engine join), works identically in live and replay, and
         # marks each vetoed bar in the "chop_veto" column for inspection.
-        chop_max = float(getattr(config, "live_chop_veto_max_chop", 0.0) or 0.0)
+        chop_max = resolve_config_value(
+            config, "live_chop_veto_max_chop", 0.0, get_nonnegative_float,
+            float(getattr(config, "live_chop_veto_max_chop", 0.0) or 0.0),
+        )
         ctx.chop_max = chop_max
         if chop_max > 0 and "close" in df.columns:
             _chop_win = max(2, int(getattr(config, "live_chop_veto_window", 60) or 60))

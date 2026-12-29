@@ -1,0 +1,58 @@
+scenarios:
+  - id: full_session_legacy_flags_off
+    description: "Full synthetic 1m session through EMAStrategy with new decision/quality flags off"
+    timeframe: 1min
+    mode: pipeline
+    sessions:
+      - {date: "2026-01-05"}
+    segments:
+      - {type: linear, bars: 30, slope: 0.5, volatility: 0.1}
+      - {type: pattern_snippet, bars: 1, kind: pin_bull, size: 1.0}
+      - {type: linear, slope: 0.05, volatility: 0.05}
+    execution:
+      target: ema_strategy
+    config:
+      allow_crossover_entry: true
+      allow_pullback_entry: true
+      allow_breakout_entry: true
+      allow_pattern_free_entry: true
+      partial_session_handling: warn_only
+      signal_decision_engine_enabled: false
+    expect:
+      - {predicate: row_count, equals: 375}
+      - {predicate: column_present, column: signal}
+      - {predicate: column_present, column: signal_reason}
+      - {predicate: column_present, column: bullish_pattern_raw}
+      - {predicate: column_present, column: bullish_pattern_rejection_reason}
+      - {predicate: column_absent, column: signal_stage}
+      - {predicate: column_absent, column: candidate_direction}
+    covers: [pipeline.full_session, pipeline.legacy.flags_off]
+
+  - id: full_session_shadow_audit
+    description: "Full synthetic session with shadow SignalDecisionEngine diagnostics + audit"
+    timeframe: 1min
+    mode: pipeline
+    sessions:
+      - {date: "2026-01-05"}
+    segments:
+      - {type: linear, bars: 30, slope: 0.5, volatility: 0.1}
+      - {type: pattern_snippet, bars: 1, kind: pin_bull, size: 1.0}
+      - {type: linear, slope: 0.05, volatility: 0.05}
+    execution:
+      target: ema_strategy
+    config:
+      allow_crossover_entry: true
+      allow_pullback_entry: true
+      allow_breakout_entry: true
+      allow_pattern_free_entry: true
+      partial_session_handling: warn_only
+      signal_decision_engine_enabled: true
+      shadow_output_dir: "{artifacts}/shadow"
+    expect:
+      - {predicate: row_count, equals: 375}
+      - {predicate: columns_present, columns: [candidate_direction, signal_stage, signal_executable, signal_block_reason, entry_method, feature_available_at, legacy_signal, proposed_signal]}
+      - {predicate: column_present, column: signal}
+      - {predicate: audit_records_count, min: 1}
+      - {predicate: audit_field_order}
+      - {predicate: audit_one_line_per_candidate}
+    covers: [pipeline.full_session, pipeline.shadow, audit.fields]

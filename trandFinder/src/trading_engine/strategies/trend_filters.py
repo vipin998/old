@@ -15,7 +15,12 @@ from __future__ import annotations
 import logging
 
 import numpy as np
-import pandas as pd
+
+from trading_engine.utils.guards import (
+    get_nonnegative_float,
+    get_nonnegative_int,
+    resolve_config_value,
+)
 
 _log = logging.getLogger(__name__)
 
@@ -39,7 +44,10 @@ class TrendFilters:
             df["ema_slow_slope_norm"] = df["ema_slow"].diff() / _atr_safe
             _slope_f = df["ema_fast_slope_norm"]
             _slope_s = df["ema_slow_slope_norm"]
-            _slope_thresh = float(getattr(config, "min_slope_atr", 0.10) or 0.10)
+            _slope_thresh = resolve_config_value(
+                config, "min_slope_atr", 0.10, get_nonnegative_float,
+                float(getattr(config, "min_slope_atr", 0.10) or 0.10),
+            )
             _slope_f_col, _slope_s_col = "ema_fast_slope_norm", "ema_slow_slope_norm"
         else:
             _slope_f = df["ema_fast_slope_deg"]
@@ -78,7 +86,10 @@ class TrendFilters:
         _snap("sideways", up, down)
 
         # Trend strength filter: only enter when slope significantly exceeds minimum
-        trend_strength = float(getattr(config, "trend_strength_mult", 1.2) or 1.0)
+        trend_strength = resolve_config_value(
+            config, "trend_strength_mult", 1.0, get_nonnegative_float,
+            float(getattr(config, "trend_strength_mult", 1.2) or 1.0),
+        )
         if trend_strength > 1.0:
             up = up & (_slope_f >= _slope_thresh * trend_strength)
             down = down & (_slope_f <= -_slope_thresh * trend_strength)
@@ -87,7 +98,10 @@ class TrendFilters:
         # Absolute minimum slope filter: hard floor regardless of trend_strength_mult.
         # NOTE: the value is expressed in the ACTIVE slope unit - degrees in
         # angle mode, ATR-fractions in atr mode (set 0 to disable in atr mode).
-        abs_min_slope = float(getattr(config, "absolute_min_slope", 0.0) or 0.0)
+        abs_min_slope = resolve_config_value(
+            config, "absolute_min_slope", 0.0, get_nonnegative_float,
+            float(getattr(config, "absolute_min_slope", 0.0) or 0.0),
+        )
         if abs_min_slope > 0:
             up = up & (_slope_f >= abs_min_slope)
             down = down & (_slope_f <= -abs_min_slope)
@@ -96,7 +110,10 @@ class TrendFilters:
         # Slope acceleration filter: only enter when fast EMA slope is accelerating.
         # Current bar slope must be >= average of previous N bars.
         # Avoids entries on fading trends where momentum is declining.
-        slope_accel_bars = int(getattr(config, "slope_acceleration_lookback", 3) or 3)
+        slope_accel_bars = resolve_config_value(
+            config, "slope_acceleration_lookback", 2, get_nonnegative_int,
+            int(getattr(config, "slope_acceleration_lookback", 0) or 0),
+        )
         if slope_accel_bars > 0:
             _avg_prev = _slope_f.rolling(
                 slope_accel_bars, min_periods=slope_accel_bars

@@ -53,7 +53,7 @@ _stability_log = logging.getLogger(__name__)
 # 📊 TRADE COUNT THRESHOLDS
 # -------------------------
 STABILITY_MIN_TRADES_OBSERVE = 1       # intraday: observe after 1 closed trade
-STABILITY_MIN_TRADES_ACTIVATE = 3     # intraday: activate after 3 closed trades.
+STABILITY_MIN_TRADES_ACTIVATE = 1     # intraday: activate after 3 closed trades.
                                       # NOTE: coupled to STABILITY_MIN_TRADES_FOR_METRICS -
                                       # both are 3 today. Raising this above
                                       # STABILITY_MIN_TRADES_FOR_METRICS re-arms the
@@ -63,7 +63,7 @@ STABILITY_IDEAL_TRADES = 15           # intraday: 15 trades is a solid sample
 # -------------------------
 # 🔄 ROLLING WINDOWS (SCALED FOR INTRADAY)
 # -------------------------
-ROLLING_SHORT = 5      # ~2/3 of short-term trades
+ROLLING_SHORT = 3     # ~2/3 of short-term trades
 ROLLING_MEDIUM = 10   # medium-term view
 ROLLING_LONG = 15      # same-session structure
 
@@ -97,7 +97,7 @@ DAILY_MAX_LOSS_LIMIT = -20000   # intraday discipline (halve your current)
 # -------------------------
 # 🛡️ INSUFFICIENT DATA & WINDOW ADAPTABILITY
 # -------------------------
-STABILITY_MIN_TRADES_FOR_METRICS = 3      # minimum closed trades before any window metric calculation
+STABILITY_MIN_TRADES_FOR_METRICS = 1      # minimum closed trades before any window metric calculation
 STABILITY_WINDOW_ADAPT = True              # adapt window sizes to available trades
 STABILITY_NAN_SCORE_DEFAULT = 0.0          # fallback when score computation yields NaN
 STABILITY_INSUFFICIENT_DATA_STATUS = "OBSERVE"   # status assigned when trade count is insufficient

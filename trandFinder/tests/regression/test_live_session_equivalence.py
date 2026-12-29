@@ -240,9 +240,24 @@ def test_preset10_signals_and_trades_match_recorded_session(
 
         # The five-state classifier adds diagnostic columns the recorded
         # artifacts predate; drop them before the column-equality check.
-        actual = actual.drop(columns=["market_state", "atr_percentile",
-                                      "ema_fast_slope_norm", "ema_slow_slope_norm"],
-                             errors="ignore")
+        # Raw-pattern preservation / diagnostics (Phase 1) and ORB as-of
+        # availability columns (Phase 1.6) are additive too; dropping them
+        # here still verifies every recorded column value byte-for-byte.
+        actual = actual.drop(columns=[
+            "market_state", "atr_percentile",
+            "ema_fast_slope_norm", "ema_slow_slope_norm",
+            "bullish_pattern_raw", "bearish_pattern_raw",
+            "bull_pin_detected", "bull_engulfing_detected",
+            "bull_big_body_detected", "bear_pin_detected",
+            "bear_engulfing_detected", "bear_big_body_detected",
+            "bullish_pattern_rejection_reason",
+            "bearish_pattern_rejection_reason",
+            "bull_position_cleared", "bull_atr_cleared",
+            "bear_position_cleared", "bear_atr_cleared",
+            "ohlc_valid", "bullish_pattern_valid", "bearish_pattern_valid",
+            "orb_high_raw", "orb_low_raw", "orb_available",
+            "orb_window_complete",
+        ], errors="ignore")
 
         # Recorded artifacts carry an extra pre-rename column.
         extra_cols = set(expected.columns) - set(actual.columns)

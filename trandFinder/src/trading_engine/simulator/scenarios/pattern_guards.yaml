@@ -1,0 +1,115 @@
+scenarios:
+  - id: pattern_extension_and_atr_guards
+    description: "Raw labels survive clearing; extension/ATR/OHLC guards emit reasons and exact flags"
+    mode: raw
+    execution:
+      target: pattern_detector
+    config:
+      min_atr_filter: 0.0
+      pattern_position_atr_mult: 1.5
+    rows:
+      - {datetime: "2026-01-05 10:00:00+05:30", open: 100.0, high: 101.2, low: 95.0, close: 101.0, atr: 1.0, ema_fast: 100.0}
+      - {datetime: "2026-01-05 10:01:00+05:30", open: 100.0, high: 101.2, low: 95.0, close: 101.0, atr: 1.0, ema_fast: 99.0}
+      - {datetime: "2026-01-05 10:02:00+05:30", open: 100.0, high: 101.2, low: 95.0, close: 101.0, atr: 1.0, ema_fast: 100.0}
+      - {datetime: "2026-01-05 10:03:00+05:30", open: 100.0, high: 101.2, low: 95.0, close: 101.0, atr: 1.0, ema_fast: 100.0}
+      - {datetime: "2026-01-05 10:04:00+05:30", open: 100.0, high: 101.2, low: 95.0, close: 101.0, atr: 1.0, ema_fast: 100.0}
+    injections:
+      - {type: nonfinite, column: atr, at_label: "2026-01-05 10:02:00+05:30", value: nan}
+      - {type: zero_atr, at_label: "2026-01-05 10:03:00+05:30"}
+      - {type: invalid_ohlc, at_label: "2026-01-05 10:04:00+05:30", kind: high_below_close}
+    expect:
+      - {predicate: pattern_label_equals, side: bull, at_label: "10:00", equals: "Bullish Pin Bar"}
+      - {predicate: pattern_raw_equals, side: bull, at_label: "10:00", equals: "Bullish Pin Bar"}
+      - {predicate: pattern_raw_equals, side: bull, at_label: "10:01", equals: "Bullish Pin Bar"}
+      - {predicate: pattern_label_equals, side: bull, at_label: "10:01", equals: ""}
+      - {predicate: pattern_reason_equals, side: bull, at_label: "10:01", equals: "EMA_EXTENSION"}
+      - {predicate: pattern_flag_equals, at_label: "10:01", column: bull_position_cleared, equals: true}
+      - {predicate: pattern_reason_equals, side: bull, at_label: "10:02", equals: "ATR_NOT_READY"}
+      - {predicate: pattern_label_equals, side: bull, at_label: "10:02", equals: ""}
+      - {predicate: pattern_raw_equals, side: bull, at_label: "10:02", equals: "Bullish Pin Bar"}
+      - {predicate: pattern_flag_equals, at_label: "10:02", column: bull_atr_cleared, equals: true}
+      - {predicate: pattern_reason_equals, side: bull, at_label: "10:03", equals: "ATR_ZERO"}
+      - {predicate: pattern_label_equals, side: bull, at_label: "10:03", equals: ""}
+      - {predicate: pattern_reason_equals, side: bull, at_label: "10:04", equals: "INVALID_OHLC"}
+      - {predicate: pattern_raw_equals, side: bull, at_label: "10:04", equals: ""}
+      - {predicate: pattern_label_equals, side: bull, at_label: "10:04", equals: ""}
+      - {predicate: value_equals, column: ohlc_valid, at_label: "10:04", equals: false}
+      - {predicate: pattern_flag_equals, at_label: "10:04", column: bull_pin_detected, equals: false}
+      - {predicate: pattern_matches_oracle}
+    covers: [pattern.raw.survives, pattern.extension, pattern.atr.invalid, pattern.ohlc.invalid, pattern.reasons]
+
+  - id: pattern_multi_reason_sequential_counts
+    description: "Extended + below-floor bar has multi-reason and is counted only in position_cleared"
+    mode: raw
+    execution:
+      target: pattern_detector
+    config:
+      min_atr_filter: 2.0
+      pattern_position_atr_mult: 1.5
+    rows:
+      - {datetime: "2026-01-05 10:00:00+05:30", open: 100.0, high: 101.2, low: 95.0, close: 101.0, atr: 1.0, ema_fast: 99.0}
+      - {datetime: "2026-01-05 10:01:00+05:30", open: 100.0, high: 101.2, low: 95.0, close: 101.0, atr: 1.0, ema_fast: 100.0}
+    expect:
+      - {predicate: pattern_reason_equals, side: bull, at_label: "10:00", equals: "EMA_EXTENSION|ATR_BELOW_FLOOR"}
+      - {predicate: pattern_flag_equals, at_label: "10:00", column: bull_position_cleared, equals: true}
+      - {predicate: pattern_flag_equals, at_label: "10:00", column: bull_atr_cleared, equals: false}
+      - {predicate: pattern_reason_equals, side: bull, at_label: "10:01", equals: "ATR_BELOW_FLOOR"}
+      - {predicate: pattern_flag_equals, at_label: "10:01", column: bull_position_cleared, equals: false}
+      - {predicate: pattern_flag_equals, at_label: "10:01", column: bull_atr_cleared, equals: true}
+      - {predicate: pattern_matches_oracle}
+    covers: [pattern.multi_reason, pattern.counts.sequential]
+
+  - id: pattern_zero_disables_extension
+    description: "pattern_position_atr_mult=0 disables extension clearing"
+    mode: raw
+    execution:
+      target: pattern_detector
+    config:
+      pattern_position_atr_mult: 0
+    rows:
+      - {datetime: "2026-01-05 10:00:00+05:30", open: 100.0, high: 101.2, low: 95.0, close: 101.0, atr: 1.0, ema_fast: 90.0}
+    expect:
+      - {predicate: pattern_label_equals, side: bull, at_label: "10:00", equals: "Bullish Pin Bar"}
+      - {predicate: pattern_raw_equals, side: bull, at_label: "10:00", equals: "Bullish Pin Bar"}
+      - {predicate: pattern_reason_equals, side: bull, at_label: "10:00", equals: ""}
+      - {predicate: pattern_flag_equals, at_label: "10:00", column: bull_position_cleared, equals: false}
+      - {predicate: pattern_matches_oracle}
+    covers: [pattern.zero.disable]
+
+  - id: pattern_v2_cross_session_engulf
+    description: "v2 rejects cross-session engulfing while raw evidence and detected flag survive"
+    mode: raw
+    execution:
+      target: pattern_detector
+    config:
+      pattern_detector_v2_enabled: true
+      engulfing_same_session_only: true
+      pattern_position_atr_mult: 1.5
+    rows:
+      - {datetime: "2026-01-05 15:29:00+05:30", open: 102.0, high: 103.0, low: 99.0, close: 100.0, atr: 1.0, ema_fast: 100.0}
+      - {datetime: "2026-01-06 09:16:00+05:30", open: 99.0, high: 103.5, low: 98.5, close: 103.0, atr: 1.0, ema_fast: 103.0}
+    expect:
+      - {predicate: pattern_label_equals, side: bull, at_label: "2026-01-06 09:16:00+05:30", equals: ""}
+      - {predicate: pattern_raw_equals, side: bull, at_label: "2026-01-06 09:16:00+05:30", equals: "Bullish Engulfing"}
+      - {predicate: reason_contains, side: bull, at_label: "2026-01-06 09:16:00+05:30", value: "CROSS_SESSION"}
+      - {predicate: pattern_flag_equals, at_label: "2026-01-06 09:16:00+05:30", column: bull_engulfing_detected, equals: true}
+      - {predicate: pattern_matches_oracle}
+    covers: [pattern.v2.cross_session]
+
+  - id: pattern_flags_off_legacy_columns
+    description: "With raw+diagnostic flags off, only legacy columns are added"
+    mode: raw
+    execution:
+      target: pattern_detector
+    config:
+      preserve_raw_patterns: false
+      pattern_diagnostics_enabled: false
+    rows:
+      - {datetime: "2026-01-05 10:00:00+05:30", open: 100.0, high: 101.2, low: 95.0, close: 101.0, atr: 1.0, ema_fast: 100.0}
+    expect:
+      - {predicate: pattern_label_equals, side: bull, at_label: "10:00", equals: "Bullish Pin Bar"}
+      - {predicate: column_present, column: bullish_pattern}
+      - {predicate: column_absent, column: bullish_pattern_raw}
+      - {predicate: column_absent, column: bullish_pattern_rejection_reason}
+      - {predicate: column_absent, column: ohlc_valid}
+    covers: [pattern.flags.off]

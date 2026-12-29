@@ -215,23 +215,80 @@ def _add_session_features(df, config):
     orb_start = _parse_hhmm(getattr(config, "orb_start_time", "09:15"), "09:15")
     orb_end = _parse_hhmm(getattr(config, "orb_end_time", "09:30"), "09:30")
     times = dt.dt.time
-    orb_mask = (times >= orb_start) & (times < orb_end)
 
-    out["_session_day"] = day
-    if orb_mask.any():
-        orb = (
-            out.loc[orb_mask]
-            .groupby("_session_day")
-            .agg(orb_high=("high", "max"), orb_low=("low", "min"))
-        )
-        out = out.merge(orb, left_on="_session_day", right_index=True, how="left")
+    try:
+        from trading_engine.utils.guards import get_boolean
+        orb_asof = get_boolean(config, "orb_asof_enabled", True)
+    except Exception:
+        orb_asof = bool(getattr(config, "orb_asof_enabled", True))
+
+    if not orb_asof:
+        # Legacy branch: preserve the original pre-fix behaviour exactly.
+        orb_mask = (times >= orb_start) & (times < orb_end)
+        out["_session_day"] = day
+        if orb_mask.any():
+            orb = (
+                out.loc[orb_mask]
+                .groupby("_session_day")
+                .agg(orb_high=("high", "max"), orb_low=("low", "min"))
+            )
+            out = out.merge(
+                orb, left_on="_session_day", right_index=True, how="left"
+            )
+        else:
+            out["orb_high"] = np.nan
+            out["orb_low"] = np.nan
+        out = out.drop(columns=["_session_day"])
+        orb_range = (out["orb_high"] - out["orb_low"]).replace(0.0, np.nan)
+        out["orb_position"] = (
+            (out["close"] - out["orb_low"]) / orb_range
+        ).clip(0.0, 1.0)
+        return out
+
+    # Right-labelled ORB buckets: a bucket labelled T covers (T-tf, T].
+    # The ORB window [orb_start, orb_end) therefore contains the buckets
+    # whose right labels satisfy (orb_start, orb_end].
+    orb_bucket_mask = (times > orb_start) & (times <= orb_end)
+
+    # Full-day ORB diagnostics (pre-as-of broadcast; useful for audit).
+    out["orb_high_raw"] = out["high"].where(orb_bucket_mask).groupby(day).transform("max")
+    out["orb_low_raw"] = out["low"].where(orb_bucket_mask).groupby(day).transform("min")
+
+    # Expected bucket count for the configured base timeframe.
+    base_minutes = _tf_to_minutes(getattr(config, "timeframe", None))
+    try:
+        _start_dt = pd.Timestamp.combine(pd.Timestamp("2000-01-01").date(), orb_start)
+        _end_dt = pd.Timestamp.combine(pd.Timestamp("2000-01-01").date(), orb_end)
+        window_minutes = int((_end_dt - _start_dt).total_seconds() // 60)
+    except Exception:
+        window_minutes = 0
+    if window_minutes > 0 and base_minutes > 0:
+        expected_buckets = max(1, int(np.ceil(window_minutes / base_minutes)))
     else:
-        out["orb_high"] = np.nan
-        out["orb_low"] = np.nan
-    out = out.drop(columns=["_session_day"])
+        expected_buckets = 1
 
+    bucket_counts = (
+        pd.Series(orb_bucket_mask.astype(int), index=out.index)
+        .groupby(day)
+        .transform("sum")
+    )
+    out["orb_window_complete"] = (bucket_counts >= expected_buckets).fillna(False).astype(bool)
+
+    # Availability: only after the bar labelled orb_end has closed, and only
+    # when every expected ORB bucket was present that day.
+    day_offset = pd.Timedelta(
+        hours=orb_end.hour, minutes=orb_end.minute, seconds=orb_end.second
+    )
+    orb_end_ts = day + day_offset
+    orb_available = (dt >= orb_end_ts) & out["orb_window_complete"]
+    out["orb_available"] = orb_available.fillna(False).astype(bool)
+
+    out["orb_high"] = out["orb_high_raw"].where(out["orb_available"], np.nan)
+    out["orb_low"] = out["orb_low_raw"].where(out["orb_available"], np.nan)
     orb_range = (out["orb_high"] - out["orb_low"]).replace(0.0, np.nan)
-    out["orb_position"] = ((out["close"] - out["orb_low"]) / orb_range).clip(0.0, 1.0)
+    out["orb_position"] = (
+        (out["close"] - out["orb_low"]) / orb_range
+    ).clip(0.0, 1.0)
 
     return out
 
@@ -281,6 +338,8 @@ def compute_regime_features(df, config):
         c for c in _REGIME_COLUMNS
         + [
             "session_mean", "orb_high", "orb_low", "orb_position",
+            "orb_high_raw", "orb_low_raw", "orb_available",
+            "orb_window_complete",
             "session_mean_dist_atr", "exec_adx", "exec_di_plus",
             "exec_di_minus", "exec_di_spread", "exec_gap_atr",
         ]

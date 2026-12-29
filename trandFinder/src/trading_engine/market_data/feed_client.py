@@ -37,6 +37,7 @@ class LiveTick:
     low_day: Optional[float]
     close_prev: Optional[float]
     packet_type: str
+    exchange_ts_valid: bool = True
 
 
 class _TrackedMarketFeed(MarketFeed):

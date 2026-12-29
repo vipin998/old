@@ -122,6 +122,18 @@ def load_live_config_from_toml(path: str) -> BacktestConfig:
         "stagnation": False,
         "cooldown": False,
     })
+    performance = _Section("performance", doc.get("performance", {}), {
+        "perf_enabled": True,
+        "shared_cache_enabled": True,
+        "workers": 1,
+        "parallel_enabled": False,
+        "worker_max": 4,
+        "reserved_cpu_cores": 2,
+        "reserved_ram_gb": 4.0,
+        "snapshot_cache_enabled": True,
+        "export_mode": "full",
+        "log_profile": "verbose",
+    })
     entries = _Section("entries", doc.get("entries", {}), {
         "crossover": True,
         "crossover_min_slope": 5.0,
@@ -301,6 +313,34 @@ def load_live_config_from_toml(path: str) -> BacktestConfig:
             entries.value("pattern_free_momentum_lead", cast=bool)
         ),
         blocked_patterns=_as_list(entries.value("blocked_patterns"), []),
+        sweep_perf_enabled=bool(performance.value("perf_enabled", cast=bool)),
+        sweep_shared_cache_enabled=bool(
+            performance.value("shared_cache_enabled", cast=bool)
+        ),
+        live_backtest_workers=int(performance.value("workers", cast=int)),
+        parallel_preset_enabled=bool(
+            performance.value("parallel_enabled", cast=bool)
+        ),
+        parallel_worker_max=int(performance.value("worker_max", cast=int)),
+        parallel_reserved_cpu_cores=int(
+            performance.value("reserved_cpu_cores", cast=int)
+        ),
+        parallel_reserved_ram_gb=float(
+            performance.value("reserved_ram_gb", cast=float)
+        ),
+        parallel_snapshot_cache_enabled=bool(
+            performance.value("snapshot_cache_enabled", cast=bool)
+        ),
+        sweep_export_mode=str(
+            performance.value(
+                "export_mode", cast=str, choices={"full", "summary", "none"}
+            )
+        ),
+        sweep_log_profile=str(
+            performance.value(
+                "log_profile", cast=str, choices={"verbose", "routine"}
+            )
+        ),
     )
     cfg = replace(
         cfg,

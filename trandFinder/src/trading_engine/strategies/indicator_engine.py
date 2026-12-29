@@ -6,6 +6,12 @@ every preset x timeframe x sweep is the single largest CPU cost in live
 mode. The cache key pins the input OHLC series (md5 of raw bytes), the
 indicator parameters and the row count, so a hit can never serve stale
 values. Off by default - enable deliberately.
+
+The scan-scoped shared :class:`~trading_engine.execution.feature_cache.FeatureCache`
+(75Seconds §4.3) supersedes that ad-hoc cache when a sweep context is active:
+it covers the classic AND the DAG path, is keyed by the frozen snapshot
+revision + complete config key, stores immutable copies and is dropped at
+the end of the scan so no stale value survives across triggers.
 """
 
 from __future__ import annotations
@@ -32,10 +38,44 @@ class IndicatorEngine:
     def compute(df, config, tf_name, fast, slow, atr_period):
         """Add ema_fast/ema_slow/slopes/atr columns to df (in place) and
         return df. The classic path supports the opt-in cross-preset cache
-        (LIVE_INDICATOR_CACHE=1); the DAG path recomputes per call."""
+        (LIVE_INDICATOR_CACHE=1) and the scan-scoped FeatureCache; the DAG
+        path participates in the scan-scoped FeatureCache only."""
         use_dag = bool(getattr(config, "indicator_dag_mode", False))
         _log.debug("[indicators] compute | tf=%s bars=%d fast=%d slow=%d atr=%d dag=%s",
                    tf_name, len(df), fast, slow, atr_period, use_dag)
+
+        # ---- Scan-scoped shared feature cache (75Seconds §4.3) ----
+        from trading_engine.execution.feature_cache import (
+            current_feature_cache,
+            indicator_cache_key,
+        )
+
+        feature_cache = current_feature_cache()
+        if feature_cache is not None and feature_cache.enabled and bool(
+            getattr(config, "sweep_shared_cache_enabled", True)
+        ):
+            key = indicator_cache_key(
+                df, tf_name, fast, slow, atr_period, config
+            )
+            cached = feature_cache.get(key)
+            if cached is not None:
+                if use_dag:
+                    from ..indicators.dag import INDICATORS
+
+                    for col in INDICATORS:
+                        if col in cached:
+                            df[col] = pd.Series(cached[col], index=df.index)
+                else:
+                    for col in ("ema_fast", "ema_slow", "ema_fast_slope_deg",
+                                "ema_slow_slope_deg", "atr"):
+                        if col in cached:
+                            df[col] = pd.Series(cached[col], index=df.index)
+                _log.debug("[indicators] shared-cache HIT | tf=%s bars=%d", tf_name, len(df))
+                return df
+            # Compute and store below; store the FINAL sanitized values.
+            _shared_store_key = key
+        else:
+            _shared_store_key = None
 
         if use_dag:
             from ..indicators.dag import (
@@ -52,6 +92,13 @@ class IndicatorEngine:
             from trading_engine.utils.guards import sanitize_series
             sanitize_series(df, list(INDICATORS.keys()), config)
             _log.debug("[indicators] DAG path done | %d indicator(s)", len(INDICATORS))
+
+            if _shared_store_key is not None and feature_cache is not None:
+                columns = {
+                    col: df[col].to_numpy(dtype="float64")
+                    for col in INDICATORS if col in df.columns
+                }
+                feature_cache.set(_shared_store_key, columns)
             return df
 
         # ---- Opt-in indicator cache (LIVE_INDICATOR_CACHE=1) ----
@@ -135,4 +182,13 @@ class IndicatorEngine:
                                len(_INDICATOR_CACHE))
                 _log.debug("[indicators] cache stored | tf=%s bars=%d (size=%d)",
                            tf_name, len(df), len(_INDICATOR_CACHE))
+
+        if _shared_store_key is not None and feature_cache is not None:
+            feature_cache.set(_shared_store_key, {
+                "ema_fast": df["ema_fast"].to_numpy(dtype="float64"),
+                "ema_slow": df["ema_slow"].to_numpy(dtype="float64"),
+                "ema_fast_slope_deg": df["ema_fast_slope_deg"].to_numpy(dtype="float64"),
+                "ema_slow_slope_deg": df["ema_slow_slope_deg"].to_numpy(dtype="float64"),
+                "atr": df["atr"].to_numpy(dtype="float64"),
+            })
         return df

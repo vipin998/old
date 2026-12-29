@@ -3,9 +3,15 @@
 Cross-check of the five-state regime design (2.1) against the current
 EMA 9/15 live engine, plus the implementation plan for the gaps.
 
-Status: **~80% of the proposal already exists under different names.**
-Three pieces are genuinely new: Choppiness Index, ATR-normalized slope,
-and the per-signal quality score.
+Status: **implemented behind default-off flags (shadow first)** per
+`docs/improvment_implimentation.md` Phases 0–4. The five-state `market_state`
+column, ORB as-of availability, typed zero-semantics config getters, raw
+pattern evidence/rejection reasons, `RawCandidateExtractor`,
+`SignalDecisionEngine` (stage classification + arbitration + diagnostics),
+candidate JSONL audit and the Phase 4 method-specific quality filters now
+exist. Legacy behaviour remains the default (`signal_decision_engine_enabled=False`,
+`pattern_quality_filters_enabled=False`, `raw_candidates_enabled=False`), and
+the checkable legacy CSV contract is pinned by the regression suite.
 
 ---
 
@@ -88,6 +94,72 @@ Then EntryGates applies the proposed action rules:
 - HIGH_VOLATILITY → apply separate risk rules (wider SL via
   `volatility_sl_adjust`, smaller size via `size_multiplier`)
 
+### 3.1 `signal_stage` vs five-state `market_state` (shadow first)
+
+`market_state` and `signal_stage` are **different axes** and must not be
+mapped one-to-one:
+
+- `market_state` (regime.py) is a per-bar **market regime** label:
+  `HIGH_VOLATILITY`, `STRONG_UPTREND`, `STRONG_DOWNTREND`, `SIDEWAYS`,
+  `TRANSITION`. It is computed once in `compute_regime_features` from ATR
+  percentile, ADX/gap, and `regime_valid`/`regime_dir`.
+- `signal_stage` (`SignalDecisionEngine`, `signal_decision_engine_enabled=True`)
+  is a per-candidate **setup-quality classification** over completed-bar
+  evidence only: `EARLY`, `CONFIRMED`, `STRONG`, `REJECTED`, `NO_SIGNAL`, plus
+  `NOT_SELECTED` for eligible arbitration losers. It is written to diagnostic
+  dataframe columns only when the flag is enabled; the final legacy `signal`
+  column is never modified by the engine.
+- Classification thresholds are config keys reconciled with the chop veto:
+  `stage_early_adx_min=15`, `stage_confirmed_adx_min=22`,
+  `stage_strong_adx_min=25`. An ADX-17 EARLY bar is therefore classified
+  `EARLY` but **not executable** while the hard chop veto is active (default
+  `chop_veto_enabled=True`, `regime_exec_adx_chop_max=20`); an active chop
+  veto caps `CONFIRMED`/`STRONG` to `EARLY` while still forcing
+  `signal_executable=False`.
+- `CONFIRMED` requires execution alignment + primary HTF alignment + valid
+  aligned regime + a non-TRANSITION/SIDEWAYS market state + no chop veto;
+  `STRONG` additionally requires secondary HTF alignment and
+  `exec_adx >= stage_strong_adx_min`.
+- Hard vetoes — `INVALID_OHLC`, `ATR_INVALID`, `FORMING_BAR`,
+  `PARTIAL_SESSION`, `WARMUP`, `CHOP_VETO`, `SESSION_WINDOW`, `OPENING_BELL`,
+  `LUNCH_BLOCK`, `SCALP_ONLY_RANGE`, `REGIME_REQUIRE_VALID`,
+  directional `REGIME_ROUTER`, `RISK_VETO`, candidate-specific
+  `DIRECTION_DISABLED` / `BLOCKED_PATTERN` / market-state gates, and
+  `COOLDOWN` — always force `signal_executable=False` and `proposed_signal=0`,
+  **including EARLY**. EARLY execution additionally requires the separately
+  approved `early_entries_enabled=True` (schema cross-rule: requires
+  `section18_early_entry=True`).
+- Arbitration is deterministic (`(method_priority, candidate_id)` from
+  `candidate_method_priority`, preferring executable candidates when any
+  exist); at most one directional entry is emitted per instrument/bar and
+  non-selected eligible candidates retain `NOT_SELECTED` evidence in the
+  candidate audit JSONL (21 exact fields, deterministic `CAND-` ids).
+
+### 3.2 Stage vs `early_entry_state` lifecycle (independent)
+
+`early_entry_state` is owned by the existing `EarlyEntryStateMachine`
+(`strategies/early_entry.py`): `WATCH → READY → TRIGGERED → CONFIRMED`, with
+terminal `REJECTED` / `EXPIRED`. **`STRONG` is deliberately not added to that
+enum.** Event transitions and deterministic `EE-` identities stay event-driven;
+`signal_stage` is per-bar quality and is joined post-hoc onto candidate audit
+rows by timestamp (`join_early_entry_state`). Combinations such as
+`TRIGGERED + EARLY` and `CONFIRMED + STRONG` are allowed and tested, not
+errors. Forming-bar previews may emit provisional `TRIGGERED` evidence but can
+never produce a confirmed executable entry (`completed_candle=False` never
+executes).
+
+### 3.3 Phase 4 eligibility quality filters (default off)
+
+`pattern_quality_filters_enabled=False` by default; each filter has its own
+default-off flag and only applies to its relevant method/label:
+
+- `big_body_historical_baseline_enabled` — `body / shift(1).rolling(big_body_lookback, min_periods=big_body_min_history).mean()` against `big_body_multiplier`.
+- `big_body_close_location_enabled` — close location `[bull_close_location_min, bear_close_location_max]` and optional `big_body_body_atr_min`.
+- `pin_bar_quality_enabled` / `pin_bar_wick_quality_enabled` — range/ATR floor (`min_range_atr_mult`, 0 disables) and optional wick fractions.
+- `engulfing_quality_enabled` — `engulf_min_body_ratio`, optional `engulf_strict`, and v2 `engulfing_same_session_only`.
+- `body_position_enabled` — `buy_body_above_ema_pct` / `sell_body_below_ema_pct` with `body_position_ema_mode` in `FAST_ONLY|SLOW_ONLY|BOTH_EMAS|EITHER_EMA`; pullback and trend-engine candidates are exempt.
+- `ema_extension_evidence_enabled` — ATR-normalized close/body-low/body-high extension evidence (new path only; pullback/trend-engine exempt).
+
 ---
 
 ## 4. BUY decision cascade — mapped to our pipeline
@@ -136,18 +208,25 @@ it has every column and mask needed.
 
 ## 6. Implementation roadmap
 
-1. **Slope normalization** (`slope_mode = angle|atr`) — ema.py/TrendFilters
-   + config field + funnel stage diag. Backtest both modes before defaulting
-   to ATR.
-2. **Five-state `market_state` column** — regime.py + EntryGates action
-   rules (TRANSITION = WAIT; HIGH_VOLATILITY risk rules).
-3. **Choppiness Index(14)** — add to `compute_regime_features` (standard CI
-   formula), use ≥61.8 as an extra SIDEWAYS confirmation alongside ADX.
-4. **Signal quality score** — SignalBuilder column + DEBUG log, then a
-   gating threshold after backtest validation.
-5. **Calibration harness** — reuse the regression fixture to compare
-   signal sets with each change ON/OFF (the existing `KNOWN_SIGNAL_DRIFT`
-   mechanism pins behavior; extend it per experiment).
+1. **Slope normalization** (`slope_mode = angle|atr`) — remaining gap:
+   angle slope is unchanged; `slope_acceleration_lookback` zero-semantics and
+   typed config reads were migrated in Phase 1. Backtest both modes before
+   defaulting to ATR.
+2. **Five-state `market_state` column** — implemented in
+   `indicators/regime.py::compute_regime_features`; EntryGates action rules
+   remain config-gated (`market_state_gate.enabled`, default off).
+3. **Choppiness Index(14)** — remaining gap; rolling chop veto exists and is
+   wired as a hard veto in `EntryAssembler`/`EntryGates` and mirrored by
+   `SignalDecisionEngine` (`CHOP_VETO`).
+4. **Signal quality score** — replaced for now by `signal_stage`
+   (`SignalDecisionEngine`) + candidate audit JSONL; a calibrated numeric
+   score threshold remains future work after shadow review.
+5. **Calibration harness** — shadow comparison (`ShadowModeComparator`) and
+   candidate audit JSONL are wired alongside the legacy path; Phase 0 fixture
+   regression and Phase 5 activation matrix govern any default-on flip.
 
-All changes are additive and env-gated (`LIVE_*` knobs), preserving the
-byte-for-byte backtest contract until each piece is validated.
+All changes are additive and flag/env-gated, preserving the byte-for-byte
+legacy backtest contract until each piece is validated. Rollback = flag off
+(`signal_decision_engine_enabled`, `raw_candidates_enabled`,
+`pattern_quality_filters_enabled`, per-filter flags) + restore the Phase 0
+snapshot; re-run `tests/regression/test_live_session_equivalence.py`.

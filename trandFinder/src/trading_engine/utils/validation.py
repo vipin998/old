@@ -1,4 +1,5 @@
 import logging
+import math
 import os
 from dataclasses import fields
 from typing import List, Optional, Tuple
@@ -93,7 +94,7 @@ def _validate_field_ranges(config, schema: dict, result: ValidationResult, stric
             continue
 
         if param_type == "int":
-            if not isinstance(value, int):
+            if isinstance(value, bool) or not isinstance(value, int):
                 result.add(_WARNING if strict_mode else _ERROR, param_name,
                            f"'{param_name}' expected int, got {type(value).__name__}: {value}")
                 continue
@@ -101,14 +102,20 @@ def _validate_field_ranges(config, schema: dict, result: ValidationResult, stric
 
         elif param_type == "float":
             if isinstance(value, bool):
+                result.add(_WARNING if strict_mode else _ERROR, param_name,
+                           f"'{param_name}' expected float, got {type(value).__name__}: {value}")
                 continue
             try:
-                float(value)
+                coerced = float(value)
             except (TypeError, ValueError):
                 result.add(_WARNING if strict_mode else _ERROR, param_name,
                            f"'{param_name}' expected float, got {type(value).__name__}: {value}")
                 continue
-            _check_min_max(float(value), param_name, param_schema, result, strict_mode, as_int=False)
+            if not math.isfinite(coerced):
+                result.add(_ERROR, param_name,
+                           f"'{param_name}' must be finite, got {value}")
+                continue
+            _check_min_max(coerced, param_name, param_schema, result, strict_mode, as_int=False)
 
         elif param_type == "str":
             if not isinstance(value, str):
@@ -123,6 +130,23 @@ def _validate_field_ranges(config, schema: dict, result: ValidationResult, stric
             if min_len is not None and len(value) < min_len:
                 result.add(_ERROR, param_name,
                            f"'{param_name}' length {len(value)} < minimum {min_len}")
+
+        elif param_type == "bool":
+            if not isinstance(value, bool):
+                result.add(_WARNING if strict_mode else _ERROR, param_name,
+                           f"'{param_name}' expected bool, got {type(value).__name__}: {value}")
+
+        elif param_type == "list":
+            if not isinstance(value, (list, tuple)):
+                result.add(_WARNING if strict_mode else _ERROR, param_name,
+                           f"'{param_name}' expected list, got {type(value).__name__}: {value}")
+                continue
+            allowed = param_schema.get("allowed_items") or param_schema.get("allowed")
+            if allowed:
+                bad = [item for item in value if item not in allowed]
+                if bad:
+                    result.add(_WARNING if strict_mode else _ERROR, param_name,
+                               f"'{param_name}' contains unsupported item(s): {bad}")
 
         elif param_type == "TimeFrame":
             pass

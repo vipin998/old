@@ -1,0 +1,203 @@
+scenarios:
+  - id: decision_stage_matrix
+    description: "Stage thresholds classify EARLY/CONFIRMED/STRONG from feature rows"
+    mode: feature
+    execution:
+      target: decision_engine
+    config:
+      signal_decision_engine_enabled: true
+      early_entries_enabled: false
+      strict_htf_conflict_veto: true
+    rows:
+      - {datetime: "2026-01-05 10:00:00+05:30", open: 100.0, high: 101.0, low: 99.0, close: 100.5, atr: 1.0, ema_fast: 105.0, ema_slow: 100.0, exec_adx: 17.0, htf_trend: 1, htf2_trend: 1, regime_dir: 1, regime_valid: true, market_state: "STRONG_UPTREND", bullish_pattern_raw: "Bullish Pin Bar", bearish_pattern_raw: ""}
+      - {datetime: "2026-01-05 10:01:00+05:30", open: 100.0, high: 101.0, low: 99.0, close: 100.5, atr: 1.0, ema_fast: 105.0, ema_slow: 100.0, exec_adx: 23.0, htf_trend: 1, htf2_trend: 1, regime_dir: 1, regime_valid: true, market_state: "STRONG_UPTREND", bullish_pattern_raw: "Bullish Pin Bar", bearish_pattern_raw: ""}
+      - {datetime: "2026-01-05 10:02:00+05:30", open: 100.0, high: 101.0, low: 99.0, close: 100.5, atr: 1.0, ema_fast: 105.0, ema_slow: 100.0, exec_adx: 26.0, htf_trend: 1, htf2_trend: 1, regime_dir: 1, regime_valid: true, market_state: "STRONG_UPTREND", bullish_pattern_raw: "Bullish Pin Bar", bearish_pattern_raw: ""}
+      - {datetime: "2026-01-05 10:03:00+05:30", open: 100.0, high: 101.0, low: 99.0, close: 100.5, atr: 1.0, ema_fast: 105.0, ema_slow: 100.0, exec_adx: 26.0, htf_trend: 1, htf2_trend: 0, regime_dir: 1, regime_valid: true, market_state: "STRONG_UPTREND", bullish_pattern_raw: "Bullish Pin Bar", bearish_pattern_raw: ""}
+    expect:
+      - {predicate: columns_present, columns: [candidate_direction, signal_stage, signal_executable, signal_block_reason, entry_method, feature_available_at, legacy_signal, proposed_signal]}
+      - {predicate: candidate_stage_at, at_label: "10:00", equals: "EARLY"}
+      - {predicate: candidate_executable_at, at_label: "10:00", equals: false}
+      - {predicate: candidate_block_contains, at_label: "10:00", value: "EARLY_ENTRY_DISABLED"}
+      - {predicate: candidate_stage_at, at_label: "10:01", equals: "CONFIRMED"}
+      - {predicate: candidate_stage_at, at_label: "10:02", equals: "STRONG"}
+      - {predicate: candidate_stage_at, at_label: "10:03", equals: "CONFIRMED"}
+      - {predicate: stage_oracle_agreement}
+      - {predicate: funnel_stage_present, stage: "stage_early"}
+      - {predicate: funnel_stage_present, stage: "stage_confirmed"}
+      - {predicate: funnel_stage_present, stage: "stage_strong"}
+    covers: [decision.stage.matrix, decision.thresholds, decision.funnel]
+
+  - id: decision_early_policy_on
+    description: "EARLY executes only when early_entries_enabled and section18_early_entry are on"
+    mode: feature
+    execution:
+      target: decision_engine
+    config:
+      signal_decision_engine_enabled: true
+      early_entries_enabled: true
+      section18_early_entry: true
+    rows:
+      - {datetime: "2026-01-05 10:00:00+05:30", open: 100.0, high: 101.0, low: 99.0, close: 100.5, atr: 1.0, ema_fast: 105.0, ema_slow: 100.0, exec_adx: 17.0, htf_trend: 1, htf2_trend: 1, regime_dir: 1, regime_valid: true, market_state: "STRONG_UPTREND", bullish_pattern_raw: "Bullish Pin Bar", bearish_pattern_raw: ""}
+    expect:
+      - {predicate: candidate_stage_at, at_label: "10:00", equals: "EARLY"}
+      - {predicate: candidate_executable_at, at_label: "10:00", equals: true}
+      - {predicate: candidate_proposed_at, at_label: "10:00", equals: 1}
+      - {predicate: value_equals, column: signal_block_reason, at_label: "10:00", equals: ""}
+      - {predicate: stage_oracle_agreement}
+    covers: [decision.early.policy]
+
+  - id: decision_hard_vetoes_never_execute
+    description: "Forming/partial/risk hard vetoes preserve evidence stage but force non-executable even EARLY"
+    mode: feature
+    execution:
+      target: decision_engine
+    config:
+      signal_decision_engine_enabled: true
+      early_entries_enabled: true
+      section18_early_entry: true
+    rows:
+      - {datetime: "2026-01-05 10:00:00+05:30", open: 100.0, high: 101.0, low: 99.0, close: 100.5, atr: 1.0, ema_fast: 105.0, ema_slow: 100.0, exec_adx: 17.0, htf_trend: 1, htf2_trend: 1, regime_dir: 1, regime_valid: true, market_state: "STRONG_UPTREND", bullish_pattern_raw: "Bullish Pin Bar", bearish_pattern_raw: "", is_forming: true, is_partial_session: false, risk_blocked: false}
+      - {datetime: "2026-01-05 10:01:00+05:30", open: 100.0, high: 101.0, low: 99.0, close: 100.5, atr: 1.0, ema_fast: 105.0, ema_slow: 100.0, exec_adx: 23.0, htf_trend: 1, htf2_trend: 1, regime_dir: 1, regime_valid: true, market_state: "STRONG_UPTREND", bullish_pattern_raw: "Bullish Pin Bar", bearish_pattern_raw: "", is_forming: false, is_partial_session: true, risk_blocked: false}
+      - {datetime: "2026-01-05 10:02:00+05:30", open: 100.0, high: 101.0, low: 99.0, close: 100.5, atr: 1.0, ema_fast: 105.0, ema_slow: 100.0, exec_adx: 26.0, htf_trend: 1, htf2_trend: 1, regime_dir: 1, regime_valid: true, market_state: "STRONG_UPTREND", bullish_pattern_raw: "Bullish Pin Bar", bearish_pattern_raw: "", is_forming: false, is_partial_session: false, risk_blocked: true}
+    expect:
+      - {predicate: candidate_stage_at, at_label: "10:00", equals: "EARLY"}
+      - {predicate: candidate_executable_at, at_label: "10:00", equals: false}
+      - {predicate: candidate_block_contains, at_label: "10:00", value: "FORMING_BAR"}
+      - {predicate: candidate_stage_at, at_label: "10:01", equals: "CONFIRMED"}
+      - {predicate: candidate_executable_at, at_label: "10:01", equals: false}
+      - {predicate: candidate_block_contains, at_label: "10:01", value: "PARTIAL_SESSION"}
+      - {predicate: candidate_stage_at, at_label: "10:02", equals: "STRONG"}
+      - {predicate: candidate_executable_at, at_label: "10:02", equals: false}
+      - {predicate: candidate_block_contains, at_label: "10:02", value: "RISK_VETO"}
+      - {predicate: all_candidates_non_executable}
+      - {predicate: all_proposed_zero}
+    covers: [decision.hard_veto.forming, decision.hard_veto.partial, decision.hard_veto.risk]
+
+  - id: decision_chop_caps_stage_and_blocks
+    description: "Active chop veto caps CONFIRMED to EARLY and forces non-executable"
+    mode: feature
+    execution:
+      target: decision_engine
+    config:
+      signal_decision_engine_enabled: true
+      early_entries_enabled: false
+    rows:
+      - {datetime: "2026-01-05 10:00:00+05:30", open: 100.0, high: 101.0, low: 99.0, close: 100.5, atr: 1.0, ema_fast: 105.0, ema_slow: 100.0, exec_adx: 23.0, htf_trend: 1, htf2_trend: 1, regime_dir: 1, regime_valid: true, market_state: "STRONG_UPTREND", bullish_pattern_raw: "Bullish Pin Bar", bearish_pattern_raw: "", chop_veto: true}
+    expect:
+      - {predicate: candidate_stage_at, at_label: "10:00", equals: "EARLY"}
+      - {predicate: candidate_executable_at, at_label: "10:00", equals: false}
+      - {predicate: candidate_block_contains, at_label: "10:00", value: "CHOP_VETO"}
+      - {predicate: candidate_proposed_at, at_label: "10:00", equals: 0}
+      - {predicate: all_candidates_non_executable}
+    covers: [decision.hard_veto.chop, decision.chop.stage_cap]
+
+  - id: decision_arbitration_and_not_selected
+    description: "One winner per bar; eligible arbitration loser retained as NOT_SELECTED"
+    mode: feature
+    execution:
+      target: decision_engine
+      raw_methods:
+        plong: [1]
+    config:
+      signal_decision_engine_enabled: true
+    rows:
+      - {datetime: "2026-01-05 10:00:00+05:30", open: 100.0, high: 101.0, low: 99.0, close: 100.5, atr: 1.0, ema_fast: 105.0, ema_slow: 100.0, exec_adx: 23.0, htf_trend: 1, htf2_trend: 1, regime_dir: 1, regime_valid: true, market_state: "STRONG_UPTREND", bullish_pattern_raw: "Bullish Pin Bar", bearish_pattern_raw: ""}
+      - {datetime: "2026-01-05 10:01:00+05:30", open: 100.0, high: 101.0, low: 99.0, close: 100.5, atr: 1.0, ema_fast: 105.0, ema_slow: 100.0, exec_adx: 23.0, htf_trend: 1, htf2_trend: 1, regime_dir: 1, regime_valid: true, market_state: "STRONG_UPTREND", bullish_pattern_raw: "Bullish Pin Bar", bearish_pattern_raw: ""}
+    expect:
+      - {predicate: candidate_count, equals: 3}
+      - {predicate: selected_count, equals: 2}
+      - {predicate: not_selected_count, equals: 1}
+      - {predicate: candidate_stage_at, at_label: "10:01", method: CANDLE_PATTERN, equals: "CONFIRMED"}
+      - {predicate: candidate_executable_at, at_label: "10:01", method: CANDLE_PATTERN, equals: true}
+      - {predicate: candidate_proposed_at, at_label: "10:01", method: CANDLE_PATTERN, equals: 1}
+      - {predicate: candidate_stage_at, at_label: "10:01", method: PULLBACK, equals: "NOT_SELECTED"}
+      - {predicate: candidate_executable_at, at_label: "10:01", method: PULLBACK, equals: false}
+      - {predicate: candidate_proposed_at, at_label: "10:01", method: PULLBACK, equals: 0}
+      - {predicate: candidate_block_contains, at_label: "10:01", method: PULLBACK, value: "NOT_SELECTED"}
+    covers: [decision.arbitration, decision.not_selected, decision.one_per_bar]
+
+  - id: decision_diagnostics_off
+    description: "Flag off: no diagnostic columns and final signal untouched, candidates still evaluated"
+    mode: feature
+    execution:
+      target: decision_engine
+    config:
+      signal_decision_engine_enabled: false
+    rows:
+      - {datetime: "2026-01-05 10:00:00+05:30", open: 100.0, high: 101.0, low: 99.0, close: 100.5, atr: 1.0, ema_fast: 105.0, ema_slow: 100.0, exec_adx: 23.0, htf_trend: 1, htf2_trend: 1, regime_dir: 1, regime_valid: true, market_state: "STRONG_UPTREND", bullish_pattern_raw: "Bullish Pin Bar", bearish_pattern_raw: "", signal: 0}
+    expect:
+      - {predicate: columns_absent, columns: [candidate_direction, signal_stage, signal_executable, signal_block_reason, entry_method, feature_available_at, legacy_signal, proposed_signal]}
+      - {predicate: candidate_stage_at, at_label: "10:00", equals: "CONFIRMED"}
+      - {predicate: candidate_executable_at, at_label: "10:00", equals: true}
+    covers: [decision.diagnostics.off]
+
+  - id: decision_finalize_audit_shadow
+    description: "finalize writes candidate audit + shadow summary without changing legacy signal"
+    mode: feature
+    execution:
+      target: decision_engine
+      finalize: true
+    config:
+      signal_decision_engine_enabled: true
+      shadow_output_dir: "{artifacts}/shadow"
+    rows:
+      - {datetime: "2026-01-05 10:00:00+05:30", open: 100.0, high: 101.0, low: 99.0, close: 100.5, atr: 1.0, ema_fast: 105.0, ema_slow: 100.0, exec_adx: 23.0, htf_trend: 1, htf2_trend: 1, regime_dir: 1, regime_valid: true, market_state: "STRONG_UPTREND", bullish_pattern_raw: "Bullish Pin Bar", bearish_pattern_raw: "", signal: 1, entry_price: 100.5}
+    expect:
+      - {predicate: audit_records_count, equals: 1}
+      - {predicate: audit_field_order}
+      - {predicate: audit_candidate_id_equals_make}
+      - {predicate: audit_one_line_per_candidate}
+      - {predicate: audit_record_field_equals, record_index: 0, field: signal_stage, equals: "CONFIRMED"}
+      - {predicate: audit_record_field_equals, record_index: 0, field: legacy_signal, equals: 1}
+      - {predicate: audit_record_field_equals, record_index: 0, field: proposed_signal, equals: 1}
+      - {predicate: shadow_summary_matched, equals: 1}
+      - {predicate: value_equals, column: signal, at_label: "10:00", equals: 1}
+      - {predicate: value_equals, column: legacy_signal, at_label: "10:00", equals: 1}
+    covers: [decision.finalize, audit.fields, shadow.compare]
+
+  - id: decision_directional_regime_router
+    description: "REGIME_ROUTER veto applies only to the matching candidate direction"
+    mode: feature
+    execution:
+      target: decision_engine
+      veto_conditions:
+        REGIME_ROUTER_SHORT: [0]
+        REGIME_ROUTER_LONG: [1]
+    config:
+      signal_decision_engine_enabled: true
+    rows:
+      - {datetime: "2026-01-05 10:00:00+05:30", open: 100.0, high: 101.0, low: 99.0, close: 100.5, atr: 1.0, ema_fast: 105.0, ema_slow: 100.0, exec_adx: 23.0, htf_trend: 1, htf2_trend: 1, regime_dir: 1, regime_valid: true, market_state: "STRONG_UPTREND", bullish_pattern_raw: "Bullish Pin Bar", bearish_pattern_raw: ""}
+      - {datetime: "2026-01-05 10:01:00+05:30", open: 100.0, high: 101.0, low: 99.0, close: 100.5, atr: 1.0, ema_fast: 105.0, ema_slow: 100.0, exec_adx: 23.0, htf_trend: 1, htf2_trend: 1, regime_dir: 1, regime_valid: true, market_state: "STRONG_UPTREND", bullish_pattern_raw: "Bullish Pin Bar", bearish_pattern_raw: ""}
+    expect:
+      - {predicate: candidate_executable_at, at_label: "10:00", equals: true}
+      - {predicate: value_equals, column: signal_block_reason, at_label: "10:00", equals: ""}
+      - {predicate: candidate_executable_at, at_label: "10:01", equals: false}
+      - {predicate: candidate_block_contains, at_label: "10:01", value: "REGIME_ROUTER"}
+    covers: [decision.hard_veto.regime_router]
+
+  - id: decision_cooldown_per_direction
+    description: "Cooldown rejects candidates within spacing and clears selection"
+    mode: feature
+    execution:
+      target: decision_engine
+    config:
+      signal_decision_engine_enabled: true
+      cooldown_enabled: true
+      cooldown_bars: 2
+      cooldown_bars_by_tf: {}
+    rows:
+      - {datetime: "2026-01-05 10:00:00+05:30", open: 100.0, high: 101.0, low: 99.0, close: 100.5, atr: 1.0, ema_fast: 105.0, ema_slow: 100.0, exec_adx: 23.0, htf_trend: 1, htf2_trend: 1, regime_dir: 1, regime_valid: true, market_state: "STRONG_UPTREND", bullish_pattern_raw: "Bullish Pin Bar", bearish_pattern_raw: ""}
+      - {datetime: "2026-01-05 10:01:00+05:30", open: 100.0, high: 101.0, low: 99.0, close: 100.5, atr: 1.0, ema_fast: 105.0, ema_slow: 100.0, exec_adx: 23.0, htf_trend: 1, htf2_trend: 1, regime_dir: 1, regime_valid: true, market_state: "STRONG_UPTREND", bullish_pattern_raw: "Bullish Pin Bar", bearish_pattern_raw: ""}
+      - {datetime: "2026-01-05 10:02:00+05:30", open: 100.0, high: 101.0, low: 99.0, close: 100.5, atr: 1.0, ema_fast: 105.0, ema_slow: 100.0, exec_adx: 23.0, htf_trend: 1, htf2_trend: 1, regime_dir: 1, regime_valid: true, market_state: "STRONG_UPTREND", bullish_pattern_raw: "Bullish Pin Bar", bearish_pattern_raw: ""}
+      - {datetime: "2026-01-05 10:03:00+05:30", open: 100.0, high: 101.0, low: 99.0, close: 100.5, atr: 1.0, ema_fast: 105.0, ema_slow: 100.0, exec_adx: 23.0, htf_trend: 1, htf2_trend: 1, regime_dir: 1, regime_valid: true, market_state: "STRONG_UPTREND", bullish_pattern_raw: "Bullish Pin Bar", bearish_pattern_raw: ""}
+    expect:
+      - {predicate: selected_count, equals: 2}
+      - {predicate: proposed_signal_count, equals: 2}
+      - {predicate: candidate_stage_at, at_label: "10:00", equals: "CONFIRMED"}
+      - {predicate: candidate_stage_at, at_label: "10:01", equals: "REJECTED"}
+      - {predicate: candidate_block_contains, at_label: "10:01", value: "COOLDOWN"}
+      - {predicate: candidate_executable_at, at_label: "10:01", equals: false}
+      - {predicate: candidate_block_contains, at_label: "10:02", value: "COOLDOWN"}
+      - {predicate: candidate_stage_at, at_label: "10:03", equals: "CONFIRMED"}
+      - {predicate: candidate_executable_at, at_label: "10:03", equals: true}
+    covers: [decision.cooldown]

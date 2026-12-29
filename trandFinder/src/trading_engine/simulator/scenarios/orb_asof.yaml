@@ -1,0 +1,118 @@
+scenarios:
+  - id: orb_1m_blind_then_visible
+    description: "1m ORB is blind at 09:20/09:25 and visible first at label 09:30"
+    timeframe: 1min
+    mode: raw
+    sessions:
+      - {date: "2026-01-05", open_label: "09:15", bars: 26}
+    segments:
+      - {type: linear, slope: 0.2, volatility: 0.0}
+    execution:
+      target: orb
+    config:
+      orb_asof_enabled: true
+      orb_start_time: "09:15"
+      orb_end_time: "09:30"
+    expect:
+      - {predicate: orb_available, at_label: "09:15", equals: false}
+      - {predicate: orb_available, at_label: "09:20", equals: false}
+      - {predicate: orb_available, at_label: "09:25", equals: false}
+      - {predicate: orb_available, at_label: "09:30", equals: true}
+      - {predicate: orb_high_non_nan, at_label: "09:20", equals: false}
+      - {predicate: orb_high_non_nan, at_label: "09:30", equals: true}
+      - {predicate: orb_high_equals_oracle_window_max, at_label: "09:30"}
+      - {predicate: orb_matches_oracle}
+    covers: [orb.asof.1m, orb.asof.blind, orb.asof.first_visible]
+
+  - id: orb_3m_resampling
+    description: "3m right-labelled buckets: blinded before 09:30, visible at 09:30"
+    timeframe: 3min
+    mode: raw
+    sessions:
+      - {date: "2026-01-05", labels: ["09:18", "09:21", "09:24", "09:27", "09:30", "09:33"]}
+    segments:
+      - {type: linear, slope: 0.3, volatility: 0.0}
+    execution:
+      target: orb
+    config:
+      orb_asof_enabled: true
+    expect:
+      - {predicate: orb_available, at_label: "09:18", equals: false}
+      - {predicate: orb_available, at_label: "09:27", equals: false}
+      - {predicate: orb_available, at_label: "09:30", equals: true}
+      - {predicate: orb_matches_oracle}
+    covers: [orb.asof.3m]
+
+  - id: orb_5m_resampling
+    description: "5m right-labelled buckets: blinded at 09:20/09:25, visible at 09:30"
+    timeframe: 5min
+    mode: raw
+    sessions:
+      - {date: "2026-01-05", labels: ["09:20", "09:25", "09:30", "09:35"]}
+    segments:
+      - {type: linear, slope: 0.4, volatility: 0.0}
+    execution:
+      target: orb
+    config:
+      orb_asof_enabled: true
+    expect:
+      - {predicate: orb_available, at_label: "09:20", equals: false}
+      - {predicate: orb_available, at_label: "09:25", equals: false}
+      - {predicate: orb_available, at_label: "09:30", equals: true}
+      - {predicate: orb_matches_oracle}
+    covers: [orb.asof.5m]
+
+  - id: orb_missing_bucket_disables_day
+    description: "Missing first ORB bucket => window incomplete and no ORB features"
+    timeframe: 3min
+    mode: raw
+    sessions:
+      - {date: "2026-01-05", labels: ["09:21", "09:24", "09:27", "09:30", "09:33"]}
+    segments:
+      - {type: linear, slope: 0.3, volatility: 0.0}
+    execution:
+      target: orb
+    config:
+      orb_asof_enabled: true
+    expect:
+      - {predicate: orb_window_complete_all, equals: false}
+      - {predicate: orb_available_all, equals: false}
+      - {predicate: orb_high_all_nan, equals: true}
+      - {predicate: orb_matches_oracle}
+    covers: [orb.gap.incomplete]
+
+  - id: orb_legacy_branch_preserved
+    description: "orb_asof_enabled=false preserves the old immediate broadcast and no new columns"
+    timeframe: 1min
+    mode: raw
+    sessions:
+      - {date: "2026-01-05", open_label: "09:15", bars: 26}
+    segments:
+      - {type: linear, slope: 0.2, volatility: 0.0}
+    execution:
+      target: orb
+    config:
+      orb_asof_enabled: false
+    expect:
+      - {predicate: column_absent, column: orb_available}
+      - {predicate: column_absent, column: orb_window_complete}
+      - {predicate: orb_high_non_nan, at_label: "09:20", equals: true}
+    covers: [orb.legacy.off]
+
+  - id: orb_prefix_and_future_leak
+    description: "ORB as-of decisions agree between batch and prefix, and ignore corrupted future bars"
+    timeframe: 1min
+    mode: raw
+    sessions:
+      - {date: "2026-01-05", open_label: "09:15", bars: 26}
+    segments:
+      - {type: linear, slope: 0.2, volatility: 0.0}
+    execution:
+      target: orb
+    config:
+      orb_asof_enabled: true
+    expect:
+      - {predicate: orb_matches_oracle}
+      - {predicate: prefix_invariance, cut: 18}
+      - {predicate: no_future_leak, cut: 18}
+    covers: [orb.asof.no_lookahead, orb.prefix]

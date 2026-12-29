@@ -48,6 +48,18 @@ _ENV_FIELDS = {
     "replay_end_time": ("REPLAY_END_TIME", str),
     "replay_ticks_file": ("REPLAY_TICKS_FILE", str),
     "replay_warmup_file": ("REPLAY_WARMUP_FILE", str),
+    # ---- Sweep performance / shared cache / parallel workers ----
+    "sweep_perf_enabled": ("SWEEP_PERF_ENABLED", bool),
+    "sweep_shared_cache_enabled": ("SWEEP_SHARED_CACHE_ENABLED", bool),
+    "live_backtest_workers": ("LIVE_BACKTEST_WORKERS", int),
+    "parallel_preset_enabled": ("PARALLEL_PRESET_ENABLED", bool),
+    "parallel_worker_max": ("PARALLEL_WORKER_MAX", int),
+    "parallel_reserved_cpu_cores": ("PARALLEL_RESERVED_CPU_CORES", int),
+    "parallel_reserved_ram_gb": ("PARALLEL_RESERVED_RAM_GB", float),
+    "parallel_snapshot_cache_enabled": ("PARALLEL_SNAPSHOT_CACHE_ENABLED", bool),
+    "sweep_export_mode": ("SWEEP_EXPORT_MODE", str),
+    "replay_export_mode": ("REPLAY_EXPORT_MODE", str),
+    "sweep_log_profile": ("SWEEP_LOG_PROFILE", str),
 }
 
 
@@ -449,6 +461,64 @@ class LiveFeedRepository:
             subset=["datetime"], keep="first"
         )
         return df.sort_values("datetime", kind="mergesort").reset_index(drop=True)
+
+    # ------------------------------------------------------------------
+    # per-scan frozen snapshot API (75Seconds shared data cache)
+    # ------------------------------------------------------------------
+    def bar_revision(self) -> dict:
+        """Consistent data revision from the live bar store."""
+        return self.bar_store.revision_snapshot()
+
+    def snapshot_base_frames(self, from_date: str, to_date: str, config=None):
+        """Pin the base 1m / 1h / 1d frames the optimizer fetches, once.
+
+        Exactly replays ``fetch_intraday`` (interval 1 and 60) and
+        ``fetch_daily`` under the repository lock and returns the frames
+        together with the bar-store revision they were built from, so a scan
+        can detect new bars and rebuild on the next trigger.
+        """
+        cfg = config or self._config
+        self.warm_up(cfg)
+        with self._lock:
+            base_1m = self._fetch_intraday_locked(from_date, to_date, 1, cfg)
+            base_1h = self._fetch_intraday_locked(from_date, to_date, 60, cfg)
+            base_1d = self._fetch_daily_locked(from_date, to_date, cfg)
+            revision = self.bar_store.revision_snapshot()
+        return base_1m, base_1h, base_1d, revision
+
+    def _fetch_intraday_locked(self, from_date, to_date, interval, cfg):
+        merged = self._merged_1m_df(cfg)
+        if merged.empty:
+            return merged
+        start = pd.Timestamp(from_date).tz_localize(IST)
+        end = pd.Timestamp(to_date).tz_localize(IST) + pd.Timedelta(days=1)
+        merged = merged[(merged["datetime"] >= start) & (merged["datetime"] < end)]
+        merged = merged.reset_index(drop=True)
+        interval = int(interval)
+        if interval == 1:
+            return merged
+        return self._resample(merged, f"{interval}min").reset_index(drop=True)
+
+    def _fetch_daily_locked(self, from_date, to_date, cfg):
+        today = ist_today()
+        include_today = self._daily_includes_today(to_date, cfg)
+        fetch_end = to_date
+        if str(to_date) >= today.isoformat():
+            fetch_end = (today - timedelta(days=1)).isoformat()
+        frames = []
+        if str(from_date) <= str(fetch_end):
+            hist = self._cached_hist_daily(str(from_date), str(fetch_end), cfg)
+            if hist is not None and not hist.empty:
+                frames.append(hist)
+        if include_today and str(to_date) >= today.isoformat():
+            today_bar = self._daily_from_live_1m(today)
+            if today_bar is not None and not today_bar.empty:
+                frames.append(today_bar)
+        if not frames:
+            return pd.DataFrame(columns=["datetime", "open", "high", "low", "close", "volume"])
+        return pd.concat(frames, ignore_index=True).drop_duplicates(
+            subset=["datetime"], keep="last"
+        ).sort_values("datetime").reset_index(drop=True)
 
     def _daily_includes_today(self, to_date: str, cfg) -> bool:
         today = ist_today()
