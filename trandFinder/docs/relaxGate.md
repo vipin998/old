@@ -7,7 +7,6 @@ All facts below were verified against the 2026-12-28 replay and the
 
 ## Implemented 2026-12-29 (live envelope, `risk/presets.py`)
 
-- Volume confirmation **removed** by default — `LIVE_VOLUME_FILTER=1` re-enables.
 - Slope-acceleration gate **removed** by default — `LIVE_SLOPE_ACCEL_LOOKBACK=2+` re-enables.
 - **Sideways EMA-gap filter relaxed (off) by default** — `LIVE_SIDEWAYS_FILTER=1` re-enables (it killed the 10:14 cross bar and only ~4 candidates/day).
 - **Scalp / high-WR presets scoped to 1–5min** (3, 7, 10, 14, 16, 19, 22, 27) — a starved 15min can no longer win `best_tf` for them (§1 fix 1).
@@ -34,8 +33,8 @@ All facts below were verified against the 2026-12-28 replay and the
 
 | Group | Presets | Finding | Action taken |
 |---|---|---|---|
-| Scalp / high-WR | 3, 7, 10, 14, 16, 19, 22, 27 | signal-starved on slow TFs (7/16 stuck on 15min, ~0 trades) | **TF-scoped to 1–5min** in live + volume/accel/sideways relaxed by default |
-| Standard | 11, 13, 12, 15, 17, 18, 20–26, 28 | trade but lose on that day (e.g. 13: shakeout short −39.39) | volume re-enable (`LIVE_VOLUME_FILTER=1`) catches the shakeout class; otherwise an edge problem, not a gate problem |
+| Scalp / high-WR | 3, 7, 10, 14, 16, 19, 22, 27 | signal-starved on slow TFs (7/16 stuck on 15min, ~0 trades) | **TF-scoped to 1–5min** in live + accel/sideways relaxed by default |
+| Standard | 11, 13, 12, 15, 17, 18, 20–26, 28 | trade but lose on that day (e.g. 13: shakeout short −39.39) | accel re-enable (`LIVE_SLOPE_ACCEL_LOOKBACK=2`) catches the shakeout class; otherwise an edge problem, not a gate problem |
 | Trend | 32, 33, 34 | heavy losses in chop (−705 / −479 / −370) | tighten trend stops / stricter chop veto — NOT a gate-removal problem |
 | Others | 1, 2, 4, 8, 9, 29, 30, 31 | never promoted that replay (untested) | covered by the same live-envelope relaxations; validate on next replay |
 
@@ -95,9 +94,9 @@ scoped to 1–5min with the relaxed gates → **32 signals on 1min, 27 on
    (the same mechanism preset 33 already uses). **DONE 2026-12-29**: the
    live envelope scopes presets 3, 7, 10, 14, 16, 19, 22, 27 to
    `[M1, M2, M3, M5]`, so the 15min option is removed for them.
-2. **Relax entry gates** (see the ladder in §5) — volume, accel and the
+2. **Relax entry gates** (see the ladder in §5) — accel and the
    sideways gap are already relaxed by default
-   (`LIVE_VOLUME_FILTER=0`, `LIVE_SLOPE_ACCEL_LOOKBACK=0`,
+   (`LIVE_SLOPE_ACCEL_LOOKBACK=0`,
    `LIVE_SIDEWAYS_FILTER=0`); next candidates:
    `LIVE_MARKET_STATE_GATE=0`, `LIVE_REGIME_ROUTER=0`.
 3. **Lower `min_trades_for_ranking`** (answers file, currently 5) so
@@ -110,23 +109,21 @@ scoped to 1–5min with the relaxed gates → **32 signals on 1min, 27 on
 **Observed:** Dec 28, 09:38, 2min SELL @ 25188.65 on a Bearish Big Body,
 stopped at 25228.04 (09:46, −39.39). It was a **shakeout bar inside an
 8-minute +51-point rally**: the red candle was real (−33 pts) but below
-average volume (1,087,313 vs the old threshold 2,038,506) — genuine
+below-average participation (1,087,313 vs the old threshold 2,038,506) — genuine
 selling never followed.
 
 **Why the gates let it through:** regime was TREND_DOWN (seeded from the
 pre-open drift, so the router did NOT block the short), market state
 HIGH_VOLATILITY (not gated), chop veto clean, slopes sharply down. The
-**volume filter would have rejected it**; the accel gate would NOT have
+**the filter would have rejected it**; the accel gate would NOT have
 (the sharp down-slope passes the acceleration test).
 
 **Fixes:**
 
-1. **Re-enable volume confirmation** — `LIVE_VOLUME_FILTER=1` in `.env`.
-   Kills exactly this trade class (big candle, low participation).
-2. **Context guard (deeper fix):** skip single-candle-pattern entries
-   against a same-day move ≥ 1.5×ATR in the opposite direction unless
-   volume confirms. This is the actual lesson of the trade, not the candle.
-3. Nothing wrong with the preset itself — the 2×ATR stop worked as
+1. **Context guard:** skip single-candle-pattern entries against a
+   same-day move ≥ 1.5×ATR in the opposite direction. This is the
+   actual lesson of the trade, not the candle.
+2. Nothing wrong with the preset itself — the 2×ATR stop worked as
    designed; the entry context was the problem.
 
 ---
@@ -203,7 +200,6 @@ Kill counts from the real Dec 29 funnel (2min, preset 11) per stage:
 
 | Order | Filter | Knob | Kills (L/S) | Notes |
 |---|---|---|---|---|
-| 0 | volume confirmation | `LIVE_VOLUME_FILTER` | 23/16 | **removed by default**; re-enable to stop shakeout entries (§2) |
 | 0 | slope acceleration | `LIVE_SLOPE_ACCEL_LOOKBACK` | 32/16 | **removed by default**; re-enable with 2+ for momentum quality |
 | 0 | sideways EMA gap | `LIVE_SIDEWAYS_FILTER` | 1/3 | **relaxed (off) by default**; killed the 10:14 cross bar; re-enable with =1 |
 | 1 | market-state TRANSITION | `LIVE_MARKET_STATE_GATE` | 3/8 | unblocks 10:26–10:58-type windows |
@@ -227,7 +223,7 @@ compare `execution_state` + `trades_<tf>.csv` before/after (see §6).
    and the preset's `trades_<tf>.csv` against the previous run.
 3. Check the funnel trace for the stage kills:
    `TRADING_ENGINE_TRACE_PATTERNS=1` + DEBUG logging — every blocked bar
-   names the failing stage (`blocked (entry-filter:volume)`, etc.).
+   names the failing stage (`blocked (entry-filter:range)`, etc.).
 4. Confirm the stability status moved: `preset_comparison_<date>_*.csv`
    `status` / `status_reason` / `size_multiplier` columns.
 
@@ -238,7 +234,6 @@ compare `execution_state` + `trades_<tf>.csv` before/after (see §6).
 **Env knobs (`.env` or real environment; restart required):**
 
 ```
-LIVE_VOLUME_FILTER=0|1           (default 0 = removed)
 LIVE_SLOPE_ACCEL_LOOKBACK=0|N    (default 0 = removed)
 LIVE_SIDEWAYS_FILTER=0|1         (default 0 = relaxed/off)
 LIVE_REGIME_ROUTER=0|1           (default 1)
@@ -291,7 +286,7 @@ EXPECTANCY_ACTIVATE                = 0.0           (fixed)
 
 | Case | Symptom | Root cause | Fix |
 |---|---|---|---|
-| 1. Presets 7/16 | 0 trades, `insufficient_data` | scalp presets on 15min + strict gates + TP/SL suitability skip | **DONE**: TF scope 1–5min, TP/SL floor 1.2 for scalp presets, volume/accel/sideways relaxed; further: market-state/router knobs |
-| 2. Preset 13 | trades, stops out | shakeout entries without volume context | `LIVE_VOLUME_FILTER=1`; context guard |
+| 1. Presets 7/16 | 0 trades, `insufficient_data` | scalp presets on 15min + strict gates + TP/SL suitability skip | **DONE**: TF scope 1–5min, TP/SL floor 1.2 for scalp presets, accel/sideways relaxed; further: market-state/router knobs |
+| 2. Preset 13 | trades, stops out | shakeout entries without context | context guard |
 | 3. Presets 11/32/33/34 | many trades, `OFF negative_total_pnl` | losing edge (chop / counter-move) | fix edge; stricter chop veto; tighter trend stops |
 | 4. Bridge idle | 1 closed + 1 open all day | stability engine OBSERVE/OFF | fix 1–3 first; optionally lower stability thresholds |

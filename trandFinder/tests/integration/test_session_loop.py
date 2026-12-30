@@ -61,13 +61,12 @@ class FakeLiveFeedClient:
         return None
 
 
-def _tick(exchange_ts: str, ltp: float, volume_cum: float | None = None) -> SimpleNamespace:
+def _tick(exchange_ts: str, ltp: float, ltq: float | None = None) -> SimpleNamespace:
     return SimpleNamespace(
         recv_ts_ist=pd.Timestamp(exchange_ts).tz_localize("Asia/Kolkata"),
         exchange_ts=pd.Timestamp(exchange_ts).tz_localize("Asia/Kolkata"),
         ltp=ltp,
-        volume_cum=volume_cum,
-        ltq=None,
+        ltq=ltq,
         open_day=None,
         high_day=None,
         low_day=None,

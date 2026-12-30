@@ -126,12 +126,10 @@ def test_generator_deterministic_and_valid_ohlc() -> None:
     pd.testing.assert_frame_equal(df1, df2)
     assert len(df1) == 60
     assert list(df1.columns[:6]) == [
-        "datetime", "open", "high", "low", "close", "volume"
-    ]
+        "datetime", "open", "high", "low", "close", ]
     assert (df1["high"] >= df1[["open", "close"]].max(axis=1)).all()
     assert (df1["low"] <= df1[["open", "close"]].min(axis=1)).all()
     assert (df1["high"] >= df1["low"]).all()
-    assert (df1["volume"] > 0).all()
     assert df1["datetime"].is_monotonic_increasing
 
     spec_other = ScenarioSpec(**{**spec.__dict__, "seed": 43})
@@ -176,7 +174,6 @@ def test_generator_explicit_bars_and_pattern_snippets() -> None:
     assert len(df) == 2
     assert df.loc[0, "atr"] == pytest.approx(2.0)
     assert df.loc[1, "close"] == pytest.approx(101.5)
-    assert df.loc[1, "volume"] == pytest.approx(500.0)
 
     pin_spec = ScenarioSpec(
         id="pin",

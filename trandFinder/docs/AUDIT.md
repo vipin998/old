@@ -21,7 +21,7 @@ behaviour with a reason.
 | # | Finding | Location | Resolution |
 |---|---------|----------|------------|
 | T1 | ~90% of the codebase has no type annotations (or `Any`-equivalent dicts). | across `src/` | New code fully typed + mypy-checked; ported modules typed at boundaries, strict mypy scoped to new code (documented in `pyproject.toml`). |
-| T2 | `BacktestConfig` uses untyped `dict` fields for nested configuration (volume filter, partial exits, targets) instead of dataclasses/TypedDicts. | `backtest_config.py` | Preserved for behaviour; a typed settings layer (TOML loader) sits in front. |
+| T2 | `BacktestConfig` uses untyped `dict` fields for nested configuration (partial exits, targets) instead of dataclasses/TypedDicts. | `backtest_config.py` | Preserved for behaviour; a typed settings layer (TOML loader) sits in front. |
 | T3 | `replay_now: object = None` — object-typed config field. | `backtest_config.py` | Replay is out of scope; field retained for compatibility. |
 
 ## 3. Architecture / coupling

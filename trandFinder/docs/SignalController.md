@@ -172,7 +172,6 @@ Your example maps 1:1 onto the funnel stages:
 | 5min regime = TRENDING | `regime_dir == 1` (primary anchor) | gate 2 |
 | 5min EMA alignment | `up` mask (slope + `require_ema_alignment`) | gate 3 |
 | 1min pattern = BULLISH ENGULFING | `bullish_pattern` | gate 4 |
-| 1min volume = VALID | volume filter (index-relaxed) | gate 5 |
 | R/R = ACCEPTABLE | `validation_rules` ratio clamp | exit side |
 
 Your rejection example (HTF conflict + sideways) is exactly what
@@ -193,7 +192,6 @@ column (informational first; gate later if desired).
 | HTF alignment | 25 | `htf_trend`, `htf2_trend` | 25 if both agree, 12 if one, 0 if conflict |
 | Trend strength | 20 | `exec_adx` (or `regime_adx`) | 20 × min(adx/30, 1) |
 | EMA momentum | 15 | `slope_atr` (new) or `slope/min_slope` | 15 × min(strength, 1) |
-| Volume confirmation | 15 | `volume / (sma × mult)` | 15 × min(ratio/2, 1) |
 | Pattern quality | 10 | `pattern` | 10 engulfing / 7 big body / 5 pin bar / 4 alt |
 | Market structure | 10 | price vs `ema_fast` + `session_mean` | 10 if with trend + above mean |
 | Volatility suitability | 5 | ATR percentile | 5 if pctl in 0.3–0.8, else 2 |

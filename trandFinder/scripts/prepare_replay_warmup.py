@@ -77,12 +77,10 @@ def _normalize(df: pd.DataFrame) -> pd.DataFrame:
         out["datetime"] = out["datetime"].dt.tz_localize(IST)
     else:
         out["datetime"] = out["datetime"].dt.tz_convert(IST)
-    for col in ("open", "high", "low", "close", "volume"):
+    for col in ("open", "high", "low", "close"):
         if col not in out.columns:
             out[col] = 0.0
         out[col] = pd.to_numeric(out[col], errors="coerce")
-    if "volume_quality" not in out.columns:
-        out["volume_quality"] = 1.0
     out = out[LIVE_BAR_COLUMNS].dropna(subset=["datetime"])
     return (out
             .drop_duplicates(subset=["datetime"], keep="first")

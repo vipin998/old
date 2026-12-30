@@ -55,7 +55,7 @@ def _row_from_path(
     *,
     high: Optional[float] = None,
     low: Optional[float] = None,
-    volume: float = 1000.0,
+
     wick_up: float = 0.0,
     wick_dn: float = 0.0,
 ) -> Dict[str, float]:
@@ -68,11 +68,11 @@ def _row_from_path(
     lo = min(lo, o, c)
     if hi < lo:
         hi, lo = lo, hi
-    return {"open": o, "high": hi, "low": lo, "close": c, "volume": float(volume)}
+    return {"open": o, "high": hi, "low": lo, "close": c}
 
 
 class CandleGenerator:
-    """Build deterministic OHLCV bars (or a feature table) from a spec."""
+    """Build deterministic OHLC bars (or a feature table) from a spec."""
 
     def __init__(self, spec: ScenarioSpec, *, initial_price: float = 100.0):
         self.spec = spec
@@ -127,7 +127,7 @@ class CandleGenerator:
                         "high": float(item["high"]),
                         "low": float(item["low"]),
                         "close": float(item["close"]),
-                        "volume": float(item.get("volume", 1000.0)),
+                        
                     }
                     for k, v in item.items():
                         if k not in row:
@@ -142,7 +142,7 @@ class CandleGenerator:
                         "high": float(vals[1]),
                         "low": float(vals[2]),
                         "close": float(vals[3]),
-                        "volume": float(vals[4]) if len(vals) > 4 else 1000.0,
+                        
                     }
                     rows.append(row)
             if len(rows) > remaining:
@@ -178,20 +178,20 @@ class CandleGenerator:
         kind = str(p.get("kind", p.get("pattern", "pin_bull"))).strip().lower()
         base = _as_float(p.get("price"), last_close if last_close > 0 else self.initial_price)
         body = abs(_as_float(p.get("size", p.get("body", 1.0)), 1.0)) or 1.0
-        volume = _as_float(p.get("volume", 1000.0), 1000.0)
+
 
         if kind in ("pin_bull", "bullish_pin", "bull_pin"):
             o, c = base, base + body
             hi = c + 0.2 * body
             lo = o - 5.0 * body
-            return [_row_from_path(o, c, high=hi, low=lo, volume=volume)]
+            return [_row_from_path(o, c, high=hi, low=lo)]
         if kind in ("pin_bear", "bearish_pin", "bear_pin"):
             o, c = base, base - body
             hi = o + 5.0 * body
             lo = c - 0.2 * body
-            return [_row_from_path(o, c, high=hi, low=lo, volume=volume)]
+            return [_row_from_path(o, c, high=hi, low=lo)]
         if kind in ("doji", "doji_bar"):
-            return [_row_from_path(base, base, high=base + 0.5 * body, low=base - 0.5 * body, volume=volume)]
+            return [_row_from_path(base, base, high=base + 0.5 * body, low=base - 0.5 * body)]
         if kind in ("big_body_bull", "bullish_big_body", "bull_big_body"):
             # Two small context bars + one large body so rolling avg includes current.
             small = max(0.05, body * 0.1)
@@ -199,10 +199,10 @@ class CandleGenerator:
             px = base
             for _ in range(2):
                 o, c = px, px + small
-                out.append(_row_from_path(o, c, high=c + 0.05 * small, low=o - 0.05 * small, volume=volume))
+                out.append(_row_from_path(o, c, high=c + 0.05 * small, low=o - 0.05 * small))
                 px = c
             o, c = px, px + body
-            out.append(_row_from_path(o, c, high=c + 0.1 * body, low=o - 0.1 * body, volume=volume))
+            out.append(_row_from_path(o, c, high=c + 0.1 * body, low=o - 0.1 * body))
             if len(out) > remaining:
                 raise ValueError(
                     f"pattern_snippet {kind} needs 3 rows but only {remaining} remain"
@@ -214,10 +214,10 @@ class CandleGenerator:
             px = base
             for _ in range(2):
                 o, c = px, px - small
-                out.append(_row_from_path(o, c, high=o + 0.05 * small, low=c - 0.05 * small, volume=volume))
+                out.append(_row_from_path(o, c, high=o + 0.05 * small, low=c - 0.05 * small))
                 px = c
             o, c = px, px - body
-            out.append(_row_from_path(o, c, high=o + 0.1 * body, low=c - 0.1 * body, volume=volume))
+            out.append(_row_from_path(o, c, high=o + 0.1 * body, low=c - 0.1 * body))
             if len(out) > remaining:
                 raise ValueError(
                     f"pattern_snippet {kind} needs 3 rows but only {remaining} remain"
@@ -234,7 +234,6 @@ class CandleGenerator:
                 px, base,
                 high=px + 0.2 * prev_body,
                 low=base - 0.2 * prev_body,
-                volume=volume,
             )
             cur_open = base - 0.1 * prev_body
             cur_close = base + 1.5 * prev_body
@@ -242,7 +241,6 @@ class CandleGenerator:
                 cur_open, cur_close,
                 high=cur_close + 0.2 * prev_body,
                 low=cur_open - 0.2 * prev_body,
-                volume=volume,
             )
             return [prev, cur]
         if kind in ("engulf_bear", "bearish_engulfing", "bear_engulfing"):
@@ -256,7 +254,6 @@ class CandleGenerator:
                 px, base,
                 high=base + 0.2 * prev_body,
                 low=px - 0.2 * prev_body,
-                volume=volume,
             )
             cur_open = base + 0.1 * prev_body
             cur_close = base - 1.5 * prev_body
@@ -264,7 +261,6 @@ class CandleGenerator:
                 cur_open, cur_close,
                 high=cur_open + 0.2 * prev_body,
                 low=cur_close - 0.2 * prev_body,
-                volume=volume,
             )
             return [prev, cur]
         raise ValueError(f"Unknown pattern_snippet kind: {kind!r}")
@@ -280,8 +276,8 @@ class CandleGenerator:
             p.get("start_price"),
             last_close if last_close > 0 else self.initial_price,
         )
-        volume_base = _as_float(p.get("volume", 1000.0), 1000.0)
-        volume_jitter = _as_float(p.get("volume_jitter", 0.0), 0.0)
+
+
         rows: List[Dict[str, Any]] = []
         closes: List[float] = []
         opens: List[float] = []
@@ -295,7 +291,6 @@ class CandleGenerator:
                         o, c,
                         high=o + 1e-6,
                         low=c - 1e-6,
-                        volume=volume_base,
                     )
                 )
             return rows, px
@@ -318,8 +313,8 @@ class CandleGenerator:
                         o, c,
                         high=max(o, c) + wick,
                         low=min(o, c) - wick,
-                        volume=volume_base
-                        + (float(self.rng.normal(0.0, abs(volume_jitter))) if volume_jitter else 0.0),
+                        
+
                     )
                 )
                 prev = c
@@ -353,7 +348,7 @@ class CandleGenerator:
                         o, c,
                         high=max(o, c) + wick,
                         low=min(o, c) - wick,
-                        volume=volume_base,
+
                     )
                 )
                 prev = c
@@ -375,7 +370,6 @@ class CandleGenerator:
                         o, c,
                         high=max(o, c) + wick_hi,
                         low=max(0.01, min(o, c) - wick_lo),
-                        volume=volume_base * (1.0 + 0.2 * mult),
                     )
                 )
                 prev = c
@@ -400,7 +394,7 @@ class CandleGenerator:
                         o, c,
                         high=max(o, c) + wick,
                         low=min(o, c) - wick,
-                        volume=volume_base,
+
                     )
                 )
                 prev = c
@@ -423,8 +417,8 @@ class CandleGenerator:
                     o, c,
                     high=max(o, c) + wick,
                     low=max(0.01, min(o, c) - wick),
-                    volume=volume_base
-                    + (float(self.rng.normal(0.0, abs(volume_jitter))) if volume_jitter else 0.0),
+                    
+
                 )
             )
             prev = c
@@ -467,10 +461,10 @@ class CandleGenerator:
         df = pd.DataFrame(rows)
         # Extra columns supplied by explicit bars / rows.
         df.insert(0, "datetime", labels[: len(df)])
-        base_cols = ["datetime", "open", "high", "low", "close", "volume"]
+        base_cols = ["datetime", "open", "high", "low", "close"]
         for c in base_cols:
             if c not in df.columns:
-                df[c] = 0.0 if c == "volume" else np.nan
+                df[c] = np.nan
         rest = [c for c in df.columns if c not in base_cols]
         df = df[base_cols + rest]
         return df.reset_index(drop=True)

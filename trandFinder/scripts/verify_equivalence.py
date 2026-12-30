@@ -80,7 +80,7 @@ class FakeHistoricalRepository:
     def fetch_daily(self, from_date: str, to_date: str, config=None) -> pd.DataFrame:
         if self._warmup.empty:
             return pd.DataFrame(
-                columns=["datetime", "open", "high", "low", "close", "volume"]
+                columns=["datetime", "open", "high", "low", "close"]
             )
         df = self._warmup.copy()
         df["datetime"] = pd.to_datetime(df["datetime"])
@@ -92,7 +92,6 @@ class FakeHistoricalRepository:
                 high=("high", "max"),
                 low=("low", "min"),
                 close=("close", "last"),
-                volume=("volume", "sum"),
             )
             .reset_index()
         )

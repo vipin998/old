@@ -333,20 +333,6 @@ class BacktestConfig:
         "breakeven_buffer_pct": 0.1,      # buffer above entry (e.g. 0.1 = 10% of distance)
     })
 
-    # Volume confirmation: require entry bar volume > SMA × multiplier.
-    # Set multiplier ≤ 0 to disable.
-    volume_filter: dict = field(default_factory=lambda: {
-        "enabled": False,
-        "volume_sma_period": 20,
-        "volume_multiplier": 1.2,         # require vol > SMA × this
-    })
-
-    # Volume-filter relaxation for index instruments (IDX_I). Index "volume"
-    # from the feed is noisy/estimated, so a full-strength volume filter
-    # rejects ~80% of otherwise valid entries. 1.0 = no relaxation,
-    # 0.5 = half the threshold. Applied only when instrument_type == INDEX.
-    volume_filter_index_relax: float = 1.0
-
     # Regime-based target scaling: multiply the (already widened) target by
     # the bar's market regime - bigger targets when the trade aligns with the
     # higher-timeframe trend, smaller in range/chop. Exit-side counterpart to
@@ -514,8 +500,8 @@ class BacktestConfig:
     trend_engine_enabled: bool = True
     # First close through the opening range in the regime direction.
     trend_ignition_entry: bool = True
-    # First close through the session anchored mean in the regime direction.
-    trend_vwap_break_entry: bool = True
+    # (no anchor-mean entry flag)
+    # ORB ignition and regime-flip entries cover the session breaks.
     # Pullback to the 5m slow EMA followed by a continuation candle.
     trend_pullback_entry: bool = True
     # Reclaim of the 5m fast EMA in the trend direction after a bounce.
@@ -717,7 +703,7 @@ class BacktestConfig:
     # replay_export_mode: export mode for HISTORICAL replay sessions
     #   (SWEEP_EXPORT_MODE wins when both are set).
     replay_export_mode: str = "full"
-    # sweep_log_profile: verbose | routine. routine suppresses high-volume
+    # sweep_log_profile: verbose | routine. routine suppresses chatty
     #   per-bar/per-preset DEBUG (live + replay); TRADING_ENGINE_TRACE=1
     #   forces verbose.
     sweep_log_profile: str = "verbose"
@@ -1091,7 +1077,7 @@ class BacktestConfig:
 
     # ---- Data Integrity Checks on Fetch ----
     # When True, validate data after every API fetch (completeness, duplicates,
-    # monotonicity, price spikes, zero-volume streaks, OHLC consistency).
+    # monotonicity, price spikes, OHLC consistency).
     data_integrity_check_enabled: bool = True
 
     # Minimum percentage of expected bars required. If actual < this %, retry
@@ -1101,10 +1087,6 @@ class BacktestConfig:
     # Percentage price change from previous close to flag as a price spike.
     # Spikes are replaced with a flat bar (previous close) and flagged.
     data_price_spike_pct: float = 5.0
-
-    # Maximum number of consecutive zero-volume bars before aborting the
-    # backtest for this date range (likely holiday or data gap).
-    data_zero_volume_streak_max: int = 20
 
     # When True, verify O <= H, O >= L, and L <= C <= H for every bar.
     # Corrupt bars are dropped.
@@ -1135,27 +1117,11 @@ class BacktestConfig:
     # Kept separate from DHAN_MAX_RETRIES (SDK-level retries).
     chunk_retry_count: int = 1
 
-    # ---- Volume Data Quality ----
-    # How to handle volume=0 bars (anomaly, distinct from volume=NaN which is
-    # treated as a missing field via carry-forward):
-    #   "median"       -> fill with the 20-bar median of non-zero volume
-    #   "carry_forward"-> fill with the previous non-zero bar's volume
-    #   "skip"         -> leave as 0 (flagged, not filled)
-    volume_zero_fill_method: str = "median"
-
-    # When True, volume-dependent calculations (e.g. volume filter thresholds)
-    # are weighted by the volume_quality flag so estimated bars have reduced
-    # impact on decisions.
-    volume_quality_weight_enabled: bool = True
-
-    # Bars with volume below this value are treated as having unreliable volume
-    # data; volume-based filters are skipped (treated as passed) for them.
-    min_volume_for_filter: float = 100.0
-
-    # When True, a zero-volume bar whose price moved (ATR/range is normal) is
-    # considered a data-feed glitch and filled with an ATR/range-proportional
-    # estimate instead of a flat median.
-    volume_crosscheck_with_atr: bool = True
+    # ---- Price Data Quality ----
+    # (legacy note)
+    # (legacy note)
+    # (legacy note)
+    # (legacy note)
 
     # ---- Date Range Guard ----
     # Maximum days into the future allowed for end_date. Prevents accidentally
@@ -1308,6 +1274,28 @@ class BacktestConfig:
     hysteresis_min_scans_before_promotion: int = 3
     hysteresis_cooldown_minutes: int = 15
 
+    # ---- Download updated suggestion.md §13/§20.7: candidate discovery and
+    # arbitration. Rollout order is strictly additive: shadow discovery first,
+    # arbitration/decision gate only after replay parity. Defaults mirror the
+    # document's phase-1 flags (shadow collection on, execution unchanged).
+    candidate_discovery_v2: bool = True   # shadow collection only
+    candidate_ranking_v2: bool = False    # soft scores / eligibility labels
+    candidate_arbitration_v2: bool = False  # dedupe+select in shadow only
+    winner_only_execution_legacy: bool = True  # rollback switch (phase 1)
+    # Shadow reporting knobs (doc §14).
+    candidate_stale_window_minutes: float = 30.0
+    candidate_soft_score_threshold: float = 65.0
+    # Portfolio pyramiding policy (doc §12; paper-trading defaults).
+    max_correlated_same_direction_positions: int = 2
+    pyramiding_allowed: bool = False
+    # ---- §7 Trend Continuation setup (opt-in trend-following profiles) ----
+    trend_continuation_v1: bool = False
+    trend_continuation_consolidation_bars: int = 3
+    trend_continuation_consolidation_range_atr: float = 1.5
+    trend_continuation_max_extension_atr: float = 1.0
+    trend_continuation_close_position_min: float = 0.3
+    trend_continuation_upper_wick_max: float = 0.5
+
     # ---- Section 18 runtime compatibility (LIVE / HISTORICAL / PAPER) ------
     section18_enabled: bool = False
     execution_mode: str = "paper"  # paper | live_bridge
@@ -1332,7 +1320,7 @@ class BacktestConfig:
     # re-instated into the legacy signal path when completed-bar evidence is
     # strong (engulfing/big-body candle, turning slope, not over-extended)
     # and every hard safety gate passes.  Quality filters (trend alignment,
-    # volume, market state, regime router) are bypassed for that single bar
+    # market state, regime router) are bypassed for that single bar
     # only.  Expired crossover events can never be revived.
     reversal_early_enabled: bool = False
     # Bars after the crossover during which the event may still fire.

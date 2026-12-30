@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any
 
 import pandas as pd
 
@@ -92,12 +92,7 @@ class SweepContext:
     win_start: str = ""
     win_end: str = ""
     chop_max: float = 0.0
-    vol_ctx: Optional[dict] = None
     min_range_atr: float = 0.0
-
-    def vol_filter_active(self) -> bool:
-        """True when the volume-confirmation filter ran this sweep."""
-        return bool(self.vol_ctx)
 
     def __post_init__(self):
         _log.debug("[sweep] context created | tf=%s bars=%d fast=%d slow=%d "

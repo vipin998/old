@@ -30,7 +30,7 @@ def _frame_60(days: int = 30, seed: int = 3) -> pd.DataFrame:
                 "datetime": ts, "open": close + rng.normal(0, 2),
                 "high": close + abs(rng.normal(0, 5)) + 1,
                 "low": close - abs(rng.normal(0, 5)) - 1,
-                "close": close, "volume": float(rng.integers(1e5, 1e6)),
+                "close": close,
             })
     return pd.DataFrame(rows)
 
@@ -40,7 +40,7 @@ def _frame_4h(n: int = 17) -> pd.DataFrame:
                         tz="Asia/Kolkata")
     return pd.DataFrame(
         {"datetime": idx, "open": [100.0] * n, "high": [101.0] * n,
-         "low": [99.0] * n, "close": [100.5] * n, "volume": [1000.0] * n}
+         "low": [99.0] * n, "close": [100.5] * n}
     )
 
 
@@ -49,7 +49,7 @@ def _frame_daily(n: int = 40) -> pd.DataFrame:
                         tz="Asia/Kolkata")
     return pd.DataFrame(
         {"datetime": idx, "open": [100.0] * n, "high": [101.0] * n,
-         "low": [99.0] * n, "close": [100.5] * n, "volume": [1000.0] * n}
+         "low": [99.0] * n, "close": [100.5] * n}
     )
 
 
@@ -71,7 +71,7 @@ class FakeHist:
         self.fetch_calls += 1
         if self._daily is None:
             return pd.DataFrame(
-                columns=["datetime", "open", "high", "low", "close", "volume"])
+                columns=["datetime", "open", "high", "low", "close", ])
         return self._daily.copy()
 
 
@@ -103,8 +103,7 @@ def _frame_1m(n: int = 400, seed: int = 5) -> pd.DataFrame:
     close = 25000 + np.cumsum(rng.normal(0, 2, n))
     return pd.DataFrame(
         {"datetime": idx, "open": close + rng.normal(0, 1, n),
-         "high": close + 2, "low": close - 2, "close": close,
-         "volume": rng.uniform(1e5, 1e6, n)}
+         "high": close + 2, "low": close - 2, "close": close}
     )
 
 

@@ -24,7 +24,7 @@ market_close
 # Run plan: single / gradual / optimize
 gradual
 # Trigger timeframe
-5
+1
 # Fast EMA period
 9
 # Slow EMA period
@@ -34,7 +34,7 @@ gradual
 # Load optimal parameters from JSON? (blank = no)
 
 # --- Risk/Reward Preset: 0 = run ALL presets, pick best PnL ---
-32
+0
 # Min trades for ranking
 5
 # Allow trades: buy / sell / both
@@ -56,12 +56,6 @@ config/max_target_template.json
 n
 # Enable breakeven stop?
 n
-# Enable volume confirmation?
-y
-# Volume SMA period
-20
-# Volume multiplier
-1.2
 # Enable partial take-profit exits?
 n
 # Enable stagnation exit (close trade after N bars)?
@@ -92,8 +86,8 @@ y
 # Require fast EMA slope to lead slow EMA slope (momentum lead)? [Y/n]
 Y
 # Block any entry patterns? (blank = none, e.g. "Strong Trend")
-
+Bullish Pin Bar, Bullish Engulfing, Bullish Big Body, Bearish Pin Bar, Bearish Engulfing, Bearish Big Body
 # Data mode [LIVE/HISTORICAL] (blank = LIVE)
 HISTORICAL
-2026-12-28
+2026-12-30
 0

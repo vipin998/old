@@ -54,7 +54,7 @@ extraction error.
 
 98 tests cover the answers contract, model invariants, IST timezone
 boundaries, fail-loud JSON parsing, candle aggregation (duplicates,
-out-of-order ticks, volume resets, reconciliation, persistence),
+out-of-order ticks, reconciliation, persistence),
 preset/override logic, stability metrics/statuses, backtest exit resolution
 (same-bar SL/TP, gap handling, partials, EOD, loss lock), indicator
 correctness against reference computations, config validation, TOML loading,

@@ -166,14 +166,13 @@ def test_preset10_signals_and_trades_match_recorded_session(
     # Freeze the live clock so forming-bar exclusion matches the recording.
     monkeypatch.setattr(tz, "ist_now", lambda: FROZEN_NOW)
 
-    # The live tuning knobs (chop veto, session window, index volume relax)
+    # The live tuning knobs (chop veto, session window)
     # post-date the recorded artifacts. Pin the legacy values so the
     # equivalence target stays the original recorded session; the knobs
     # themselves are covered by the unit suite.
     monkeypatch.setenv("LIVE_CHOP_VETO_MAX", "0")
     monkeypatch.setenv("LIVE_SESSION_ENTRY_START", "")
     monkeypatch.setenv("LIVE_SESSION_ENTRY_END", "")
-    monkeypatch.setenv("LIVE_VOLUME_FILTER_INDEX_RELAX", "1")
     monkeypatch.delenv("LIVE_SLOPE_ACCEL_LOOKBACK", raising=False)
     monkeypatch.delenv("LIVE_INDICATOR_CACHE", raising=False)
     # Per-preset target profiles post-date the recorded artifacts too.

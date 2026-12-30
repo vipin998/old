@@ -472,7 +472,7 @@ def _validate_dag():
         )
 
     indicator_names = set(INDICATORS.keys())
-    source_columns = {"open", "high", "low", "close", "volume", "datetime"}
+    source_columns = {"open", "high", "low", "close", "datetime"}
     valid_deps = indicator_names | source_columns
 
     for name, spec in INDICATORS.items():

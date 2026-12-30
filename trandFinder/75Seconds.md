@@ -248,7 +248,7 @@ The following is verified from the current repository, not assumed.
   creation/enqueueing and listener formatting/writing still cost time. At
   inspection, `logs/` contained `application.log` plus ten rotations totaling
   roughly **1.09 GB** (~43 MB current + ~10 × 105 MB rotated). Rebuilding the
-  logging framework is not the first fix; reducing routine record volume is.
+  logging framework is not the first fix; reducing routine record output is.
   This applies to both live and replay; live operational/audit messages must be
   preserved (see §4.4).
 
@@ -408,7 +408,7 @@ the same numerical results:
 
 1. **Routine logging mode**:
    - provide a documented routine profile or env for live **and** replay
-     (existing `logging_config` override mechanism may be used) that avoids high-volume
+     (existing `logging_config` override mechanism may be used) that avoids high-frequency
      per-bar/per-trade/per-preset DEBUG messages from `strategies`,
      `execution`, `indicators`, `engine` flow and targets **in both live and
      replay** while keeping:
@@ -855,7 +855,7 @@ For identical input data and effective config compare original vs optimized:
 | **P0** | Stage timer + baseline profile report (per scan, preset, timeframe, cache stats; live trigger/coalescing metadata) | Profiling disabled/enabled outputs equal; baseline report stored for replay and live |
 | **P0** | Shared per-scan 1m/1h/1d fetch + resample + HTF-ready frozen snapshot (live revision-keyed, replay revision-keyed) applied to live `single`/`gradual`/`all-presets`/snapshot paths and replay; scan invalidation; mutation isolation | Equivalence tests; new-bar/stale-cache/live-snapshot tests; single/gradual/all-presets parity; cache hit/miss metrics; live+warm-up parity |
 | **P1** | Indicator cache (classic + DAG, complete key), HTF anchor/merge variants cache; pattern/regime sharing only if proven pure & keyed | Equivalence + key isolation + preset-32 HTF variant tests; memory bound; live invalidation |
-| **P1** | Routine logging reduction (live + replay) + export modes preserving all load-bearing artifacts; `full` default for live | Export contract tests; log volume measurement; live default/option-bridge files verified |
+| **P1** | Routine logging reduction (live + replay) + export modes preserving all load-bearing artifacts; `full` default for live | Export contract tests; log output measurement; live default/option-bridge files verified |
 | **P2** | Parallel preset execution only if benchmarks still require it: persistent Windows spawn `PresetWorkerPool`, revision-keyed worker-local snapshot cache, small task descriptors, resource guards, stable-winner-first scheduling, deterministic parent consolidation, non-blocking live feed; serial default in live | Serial-vs-parallel equivalence; snapshot load-once/revision tests; stable-winner early-publish tests; live-mode simulation/early-write checks; Windows spawn/worker-crash/log-safety tests; resource-guard fallback tests |
 | **P2/P3** | Hotspot-driven Pandas optimizations; optional Numba only if justified | Profile evidence before/after in replay + live; equivalence tests |
 | **Live validation** | Live-session validation of final implementation (paper/observation or approved market-hours window) | No trigger coalescing under configured interval, unchanged live execution-state/option-bridge behavior, latency/coalescing metrics recorded |

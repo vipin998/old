@@ -9,7 +9,7 @@ canonical, timezone-aware event:
                       local computer clock; when the exchange time is missing
                       or unresolvable ``exchange_ts_valid=False`` and the
                       stream guard rejects the tick in Section 18 mode),
-* ``ltp`` / ``volume_cum`` / ``ltq`` - validated numbers,
+* ``ltp`` / ``ltq`` - validated numbers,
 * dedup + out-of-order + stale-timestamp classification.
 
 No strategy logic lives here. The legacy ``LiveFeedClient._normalize`` keeps
@@ -38,7 +38,6 @@ class NormalizedTick:
     exchange_ts: Optional[pd.Timestamp]
     exchange_ts_valid: bool
     ltp: float
-    volume_cum: Optional[float]
     ltq: Optional[float]
     packet_type: str
     source: str
@@ -52,7 +51,6 @@ class NormalizedTick:
             recv_ts_ist=self.recv_ts_ist,
             exchange_ts=self.exchange_ts if self.exchange_ts is not None else self.recv_ts_ist,
             ltp=self.ltp,
-            volume_cum=self.volume_cum,
             ltq=self.ltq,
             open_day=None,
             high_day=None,
@@ -187,7 +185,6 @@ class TickNormalizer:
         if isinstance(raw, dict):
             recv = _to_ist(recv_ts or raw.get("recv_ts_ist") or raw.get("recv_ts"))
             ltp = _finite_float(raw.get("ltp", raw.get("LTP")))
-            volume_cum = _finite_float(raw.get("volume_cum", raw.get("volume")))
             ltq = _finite_float(raw.get("ltq", raw.get("LTQ")))
             packet_type = str(raw.get("packet_type") or raw.get("type") or "Quote Data")
             exchange_raw = raw.get("exchange_ts")
@@ -196,7 +193,6 @@ class TickNormalizer:
         else:
             recv = _to_ist(recv_ts if recv_ts is not None else getattr(raw, "recv_ts_ist", None))
             ltp = _finite_float(getattr(raw, "ltp", None))
-            volume_cum = _finite_float(getattr(raw, "volume_cum", None))
             ltq = _finite_float(getattr(raw, "ltq", None))
             packet_type = str(getattr(raw, "packet_type", "Quote Data") or "Quote Data")
             exchange_raw = getattr(raw, "exchange_ts", None)
@@ -250,7 +246,6 @@ class TickNormalizer:
                 exchange_ts=exchange_ts,
                 exchange_ts_valid=bool(exchange_valid),
                 ltp=float(ltp),
-                volume_cum=volume_cum,
                 ltq=ltq,
                 packet_type=packet_type,
                 source=str(source),
@@ -297,7 +292,7 @@ class TickStreamGuard:
             return decision
 
         tick = decision.tick
-        key = (tick.source, tick.exchange_ts.value, tick.ltp, tick.volume_cum)
+        key = (tick.source, tick.exchange_ts.value, tick.ltp)
         if key in self._seen:
             self.duplicates += 1
             self.last_reject_reason = "duplicate"
@@ -308,7 +303,7 @@ class TickStreamGuard:
             self.last_reject_reason = "out_of_order"
             return TickDecision(False, "out_of_order", tick)
         if self.last_exchange_ts is not None and tick.exchange_ts == self.last_exchange_ts:
-            # Same timestamp with different price/volume: deterministic tie-break
+            # Same timestamp with a different price: deterministic tie-break
             # keeping arrival order only if the tick is not already seen. It is
             # not "out of order" (equal instant), so accept it.
             pass

@@ -227,7 +227,6 @@ def _evaluate_check(config, check_expr: str) -> bool:
         local_vars["trailing_stop"] = getattr(config, "trailing_stop", {})
         local_vars["breakeven_stop"] = getattr(config, "breakeven_stop", {})
         local_vars["partial_exits"] = getattr(config, "partial_exits", {})
-        local_vars["volume_filter"] = getattr(config, "volume_filter", {})
         local_vars["dynamic_targets"] = getattr(config, "dynamic_targets", {})
         local_vars["trailing_target"] = getattr(config, "trailing_target", {})
         local_vars["conditional_targets"] = getattr(config, "conditional_targets", {})
@@ -263,7 +262,7 @@ def _evaluate_condition(config, condition_expr: str) -> bool:
         local_vars["int"] = int
         local_vars["bool"] = bool
 
-        for name in ["trailing_stop", "breakeven_stop", "partial_exits", "volume_filter",
+        for name in ["trailing_stop", "breakeven_stop", "partial_exits",
                       "dynamic_targets", "trailing_target", "conditional_targets",
                       "multiple_take_profit", "validation_rules"]:
             local_vars[name] = getattr(config, name, {})
@@ -284,7 +283,6 @@ def _format_message(template: str, config) -> str:
     local_vars["trailing_stop"] = getattr(config, "trailing_stop", {})
     local_vars["breakeven_stop"] = getattr(config, "breakeven_stop", {})
     local_vars["partial_exits"] = getattr(config, "partial_exits", {})
-    local_vars["volume_filter"] = getattr(config, "volume_filter", {})
 
     atr_sl = getattr(config, "atr_sl_mult", 0.0)
     atr_tp = getattr(config, "atr_tp_mult", 0.0)

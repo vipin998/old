@@ -7,8 +7,8 @@ trend+pattern entries:
 2. Pullback            - price pulls back to the fast EMA in an established trend
 3. Breakout            - price breaks a recent swing high/low (or fractal level)
 4. Pattern-free        - strong slope trend without a candle pattern
-5. Regime/trend engine - preset 32 "Trend Ignition" (ORB ignition, VWAP
-                        break, pullback, resumption, regime flip) with the
+5. Regime/trend engine - preset 32 "Trend Ignition" (ORB ignition,
+                        pullback, resumption, regime flip) with the
                         regime router, chop veto and lunch block.
 
 The per-method masks are stored on the context for the pattern-name
@@ -514,20 +514,11 @@ class EntryAssembler:
                     _kind = _kind.where(~_ign_l, "Trend Ignition")
                     _kind = _kind.where(~_ign_s, "Trend Ignition")
 
-                # 2. Anchored-mean (session VWAP proxy) break.
-                if bool(getattr(config, "trend_vwap_break_entry", True)):
-                    _vw_l = (_up_regime
-                             & (_prev_close <= df["session_mean"])
-                             & (df["close"] > df["session_mean"]))
-                    _vw_s = (_dn_regime
-                             & (_prev_close >= df["session_mean"])
-                             & (df["close"] < df["session_mean"]))
-                    _t_long = _t_long | _vw_l
-                    _t_short = _t_short | _vw_s
-                    _kind = _kind.where(~_vw_l, "Trend VWAP Break")
-                    _kind = _kind.where(~_vw_s, "Trend VWAP Break")
+                # (The former "Trend VWAP Break" anchored-mean setup was
+                # removed with the anchored-mean setup 2026-12-30;
+                # ORB ignition and regime-flip entries cover the same breaks.)
 
-                # 3. Pullback to the regime slow EMA + continuation close.
+                # 2. Pullback to the regime slow EMA + continuation close.
                 if bool(getattr(config, "trend_pullback_entry", True)):
                     _pb_atr = resolve_config_value(
                         config, "trend_pullback_atr", 0.25,
@@ -551,7 +542,7 @@ class EntryAssembler:
                     _kind = _kind.where(~_pb_l, "Trend Pullback")
                     _kind = _kind.where(~_pb_s, "Trend Pullback")
 
-                # 4. Resumption: reclaim of the regime fast EMA after a bounce.
+                # 3. Resumption: reclaim of the regime fast EMA after a bounce.
                 if bool(getattr(config, "trend_resumption_entry", True)):
                     _res_l = (_up_regime
                               & (_prev_close < df["regime_ema_fast"])
@@ -564,7 +555,7 @@ class EntryAssembler:
                     _kind = _kind.where(~_res_l, "Trend Resumption")
                     _kind = _kind.where(~_res_s, "Trend Resumption")
 
-                # 5. Regime flip: first bar of the new regime with price on the
+                # 4. Regime flip: first bar of the new regime with price on the
                 #    correct side of the session mean. This catches the move at
                 #    the flip instead of waiting for the slow MTF anchors.
                 if bool(getattr(config, "trend_regime_flip_entry", True)):
@@ -576,6 +567,60 @@ class EntryAssembler:
                     _t_short = _t_short | _flip_s
                     _kind = _kind.where(~_flip_l, "Regime Flip")
                     _kind = _kind.where(~_flip_s, "Regime Flip")
+
+                # 5. Trend Continuation (doc §7): a SEPARATE setup for a
+                #    one-direction grind that never pulls back to the EMAs.
+                #    Behind its own flag so its impact is measurable; ORB
+                #    one-shot semantics are untouched. Logic lives in
+                #    strategies/trend_continuation.py (unit-tested in
+                #    isolation; this block only wires regime + ATR context).
+                if bool(getattr(config, "trend_continuation_v1", False)):
+                    from trading_engine.strategies.trend_continuation import (
+                        trend_continuation_entries,
+                    )
+
+                    _cont_l, _cont_s = trend_continuation_entries(
+                        df,
+                        up_regime=_up_regime,
+                        dn_regime=_dn_regime,
+                        atr_safe=_atr_safe,
+                        enabled=True,
+                        consolidation_bars=int(
+                            getattr(
+                                config, "trend_continuation_consolidation_bars", 3
+                            ) or 3
+                        ),
+                        consolidation_range_atr=float(
+                            getattr(
+                                config,
+                                "trend_continuation_consolidation_range_atr",
+                                1.5,
+                            ) or 1.5
+                        ),
+                        max_extension_atr=float(
+                            getattr(
+                                config, "trend_continuation_max_extension_atr", 1.0
+                            ) or 1.0
+                        ),
+                        close_position_min=float(
+                            getattr(
+                                config, "trend_continuation_close_position_min", 0.3
+                            ) or 0.3
+                        ),
+                        upper_wick_max=float(
+                            getattr(
+                                config, "trend_continuation_upper_wick_max", 0.5
+                            ) or 0.5
+                        ),
+                    )
+                    _t_long = _t_long | _cont_l
+                    _t_short = _t_short | _cont_s
+                    _kind = _kind.where(~_cont_l, "Trend Continuation")
+                    _kind = _kind.where(~_cont_s, "Trend Continuation")
+                    _log.debug(
+                        "[entryassembler] trend-continuation | long=%d short=%d",
+                        int(_cont_l.sum()), int(_cont_s.sum()),
+                    )
 
                 _trend_long = (_t_long & _allow_l).fillna(False)
                 _trend_short = (_t_short & _allow_s).fillna(False)

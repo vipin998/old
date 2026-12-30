@@ -75,8 +75,7 @@ def test_revision_changes_when_new_bar_arrives(snapshot_repo):
     first = SnapshotManager().freeze(repo, cfg, live_mode=False)
     store.append_bar({
         "datetime": "2026-12-21 15:31:00+05:30",
-        "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.5, "volume": 1.0,
-    })
+        "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.5, })
     second = SnapshotManager().freeze(repo, cfg, live_mode=False)
     assert first.rev_id != second.rev_id
     assert second.revision.live_bars == first.revision.live_bars + 1
@@ -88,8 +87,7 @@ def test_inflight_snapshot_isolated_from_new_bars(snapshot_repo):
     frozen_len = len(snapshot.frames["1min"])
     store.append_bar({
         "datetime": "2026-12-21 15:32:00+05:30",
-        "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.5, "volume": 1.0,
-    })
+        "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.5, })
     assert len(snapshot.frames["1min"]) == frozen_len
     fresh = SnapshotManager().freeze(repo, cfg, live_mode=False)
     assert len(fresh.frames["1min"]) == frozen_len + 1

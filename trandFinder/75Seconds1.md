@@ -405,7 +405,7 @@ mode; no stale cache across triggers; cache/work reductions measured.
 
 1. Add logging profile overlay (e.g. `SWEEP_LOG_PROFILE=routine|verbose`,
    with existing `TRADING_ENGINE_TRACE=1` forcing verbose):
-   - Routine profile suppresses high-volume per-bar/per-trade-target/per-preset
+   - Routine profile suppresses high-frequency per-bar/per-trade-target/per-preset
      DEBUG from `strategies`, `execution`, `indicators`, `engine` flow/targets
      and `market_data` per-tick chatter while preserving:
      - WARNING/ERROR/exception tracebacks;
@@ -451,7 +451,7 @@ mode; no stale cache across triggers; cache/work reductions measured.
    plus new `summary`/`none`/carried-close tests.
 
 **Exit gate P2:** feature cache key/mutation/invalidation tests pass; full
-output equivalence replay+live; export contract tests pass; log-volume
+output equivalence replay+live; export contract tests pass; log-output
 measurements recorded; benchmark (`Serial shared cache`, plus log/export
 variants) recorded.
 

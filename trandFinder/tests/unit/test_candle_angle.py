@@ -45,7 +45,6 @@ def _frame(opens, closes, atrs):
         "high": [max(o, c) + 1.0 for o, c in zip(opens, closes)],
         "low": [min(o, c) - 1.0 for o, c in zip(opens, closes)],
         "close": closes,
-        "volume": [1000.0] * n,
         "atr": atrs,
     })
 
@@ -56,12 +55,11 @@ def _random_frame(n: int = 400, seed: int = 7) -> pd.DataFrame:
     open_ = close + rng.normal(0, 2, n)
     high = np.maximum(open_, close) + rng.uniform(0, 5, n)
     low = np.minimum(open_, close) - rng.uniform(0, 5, n)
-    volume = rng.uniform(1e5, 1e6, n)
     idx = pd.date_range("2026-01-05 09:15:00", periods=n, freq="1min",
                         tz="Asia/Kolkata")
     return pd.DataFrame(
         {"datetime": idx, "open": open_, "high": high, "low": low,
-         "close": close, "volume": volume}
+         "close": close, }
     )
 
 
@@ -285,7 +283,7 @@ def test_incremental_matches_batch_and_keeps_none_for_doji():
     for _, row in frame.iterrows():
         bar = {
             "datetime": row["datetime"], "open": row["open"], "high": row["high"],
-            "low": row["low"], "close": row["close"], "volume": row["volume"],
+            "low": row["low"], "close": row["close"],
         }
         state.apply(bar)
         snap = state.snapshot("1min")

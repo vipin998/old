@@ -27,7 +27,7 @@ import pandas as pd
 
 from trading_engine.utils.timezone import IST
 
-OHLCV_KEYS = ("open", "high", "low", "close", "volume")
+OHLC_KEYS = ("open", "high", "low", "close")
 
 
 def _parse_timeframes(raw) -> Tuple[int, ...]:
@@ -79,8 +79,6 @@ def _new_bar(label: pd.Timestamp, row: dict) -> dict:
         "high": float(row["high"]),
         "low": float(row["low"]),
         "close": float(row["close"]),
-        "volume": float(row.get("volume", 0.0) or 0.0),
-        "volume_quality": float(row.get("volume_quality", 1.0) or 1.0),
         "bars": 1,
     }
 
@@ -89,11 +87,6 @@ def _fold(acc: dict, row: dict) -> None:
     acc["high"] = max(float(acc["high"]), float(row["high"]))
     acc["low"] = min(float(acc["low"]), float(row["low"]))
     acc["close"] = float(row["close"])
-    acc["volume"] = float(acc["volume"]) + float(row.get("volume", 0.0) or 0.0)
-    acc["volume_quality"] = min(
-        float(acc.get("volume_quality", 1.0)),
-        float(row.get("volume_quality", 1.0) or 1.0),
-    )
     acc["bars"] = int(acc.get("bars", 1)) + 1
 
 
@@ -322,5 +315,5 @@ class MultiTimeframeAggregator:
     def snapshot(self, tf: int) -> pd.DataFrame:
         rows = self.finalized_bars(tf)
         if not rows:
-            return pd.DataFrame(columns=["datetime", "open", "high", "low", "close", "volume"])
+            return pd.DataFrame(columns=["datetime", "open", "high", "low", "close"])
         return pd.DataFrame(rows)

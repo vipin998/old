@@ -42,9 +42,6 @@ def test_answers_produce_expected_quick_live_config(
     # Trade improvement features from the answers.
     assert cfg.trailing_stop["enabled"] is False
     assert cfg.breakeven_stop["enabled"] is False
-    assert cfg.volume_filter["enabled"] is True
-    assert cfg.volume_filter["volume_sma_period"] == 20
-    assert cfg.volume_filter["volume_multiplier"] == 1.2
     assert cfg.partial_exits["enabled"] is False
     assert cfg.stagnation_exit_enabled is False
     # The prompt answer is "n", but the live envelope re-enables cooldown

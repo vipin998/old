@@ -18,12 +18,12 @@ exactly which stages held the entry out:
 | Bar (2min) | Candle | Legacy-path killer |
 |---|---|---|
 | 10:14 | Bearish Big Body (the cross bar) | `sideways` trend filter — EMA gap 0.45 < min 0.60 (inherent at any cross: the gap is ~0 there) |
-| 10:24 | Bearish Engulfing | volume filter — 642,752 < threshold 1,360,313 |
+| 10:24 | Bearish Engulfing | price-position filter — below threshold |
 | 10:42 / 10:52 | Bearish Engulfing | market-state gate — `TRANSITION` = WAIT |
 | 11:00–11:02 | — | regime flips `TREND_DOWN`; everything passes → the late entry |
 
 So the "late entry" is not one gate — it is the **stack** of quality filters
-(trend alignment, volume, market state, regime router) each waiting for
+(trend alignment, market state, regime router) each waiting for
 confirmation, while the hard safety gates (chop veto, session window,
 warmup, ATR validity) were never the problem.
 
@@ -46,7 +46,7 @@ TrendFilters.apply                → directional filter chain (slope/align/
                                     sideways/strength/accel/htf/price/...)
 EntryAssembler.apply              → alternative entries + regime engine
                                     (regime router veto happens HERE)
-EntryGates.apply                  → volume / range / direction / ATR /
+EntryGates.apply                  → range / direction / ATR /
                                     daily-bias / market-state / session /
                                     rolling-chop veto
 ReversalEarlyGate.apply  ◄──────  the new gate (only when enabled)
@@ -181,7 +181,7 @@ ok &= ~pattern in blocked_patterns
 ```
 
 * **Deliberately absent** (the "bypass" set): trend slope/alignment,
-  `sideways` gap, volume confirmation, `market_state` (TRANSITION), regime
+  `sideways` gap, `market_state` (TRANSITION), regime
   router. These are the quality filters that produced the 48-minute delay.
 * **Still enforced downstream** (not re-checked here, but applied later in
   the same sweep): signal cooldown (SignalBuilder), warmup/forming signal
@@ -294,7 +294,6 @@ Related live-envelope knobs (same file, all default-safe):
 |---|---|---|
 | `LIVE_REGIME_ROUTER` | `1` | `0` disables the counter-regime entry veto |
 | `LIVE_MARKET_STATE_GATE` | `1` | `0` disables the TRANSITION/SIDEWAYS gate |
-| `LIVE_VOLUME_FILTER` | `0` | volume confirmation **removed** by default; `1` re-enables |
 | `LIVE_SLOPE_ACCEL_LOOKBACK` | `0` | slope-acceleration **removed** by default; `2+` re-enables with that lookback |
 | `LIVE_EARLY_ENTRIES` | `0` | `1` enables this reversal-early gate |
 
@@ -318,7 +317,7 @@ Related live-envelope knobs (same file, all default-safe):
 
 **Deliberate trade-offs**
 
-* The gate bypasses the *quality* filters (trend alignment, volume, market
+* The gate bypasses the *quality* filters (trend alignment, market
   state, regime router) for one bar per event. That is exactly the "V2
   counter-regime early execution" tier in `Download reversal.md` — it must
   be validated on replay/out-of-sample data before live use.

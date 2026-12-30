@@ -283,17 +283,9 @@ def apply_preset_feature_overrides(cfg, preset_key, live=False):
         # default (0-2 losses / 0-60 minutes) up to the live floor.
         _lock_losses = int(getattr(cfg, "max_same_direction_losses", 0) or 0)
         _lock_minutes = int(getattr(cfg, "direction_lock_minutes", 0) or 0)
-        # Volume confirmation and slope-acceleration are REMOVED from the
-        # live path by default (user-requested 2026-12-29): on the IDX_I
-        # feed volume is estimated/noisy and the acceleration gate adds
-        # latency (it blocks the early bars of every reversal while the
-        # slope decelerates).  LIVE_VOLUME_FILTER=1 re-enables the
-        # prompt-loaded volume filter; LIVE_SLOPE_ACCEL_LOOKBACK=2+ re-enables
-        # the acceleration gate with that lookback.
-        _vol_gate = dict(getattr(cfg, "volume_filter", {}) or {})
-        _vol_gate["enabled"] = str(
-            os.getenv("LIVE_VOLUME_FILTER", "0") or "0"
-        ).strip().lower() not in ("0", "false", "no", "off")
+        # (legacy note)
+        # (legacy note)
+        # Slope acceleration keeps its own env knob (LIVE_SLOPE_ACCEL_LOOKBACK).
         # Scalp/high-WR presets: constrain the optimizer's candidate
         # timeframes to 1-5min so a starved 15min can never win best_tf.
         _tf_scope = getattr(cfg, "selected_timeframes", None)
@@ -374,8 +366,6 @@ def apply_preset_feature_overrides(cfg, preset_key, live=False):
             #  - regime router: LIVE_REGIME_ROUTER=0 disables the
             #    counter-regime entry veto (no longs in a confirmed
             #    downtrend, no shorts in a confirmed uptrend).
-            #  - volume confirmation: REMOVED by default; LIVE_VOLUME_FILTER=1
-            #    re-enables the prompt-loaded volume filter.
             #  - sideways EMA-gap filter: relaxed (off) by default;
             #    LIVE_SIDEWAYS_FILTER=1 re-enables it.
             #  - rolling-chop entry veto (0 disables): suppress NEW entries
@@ -389,15 +379,9 @@ def apply_preset_feature_overrides(cfg, preset_key, live=False):
             #    p95 ~5.8, max ~7.5, so 5.0 vetoes only the ~15% most
             #    oscillating (whipsaw) bars.
             #  - session entry window [start, end) IST: entries only inside.
-            #  - index volume relaxation: IDX_I volume is noisy/estimated;
-            #    < 1 lowers the volume-confirmation threshold for INDEX runs
-            #    (only relevant when LIVE_VOLUME_FILTER=1).
-            volume_filter=_vol_gate,
             live_chop_veto_max_chop=float(os.getenv("LIVE_CHOP_VETO_MAX", "5.0") or "5.0"),
             session_entry_start=str(os.getenv("LIVE_SESSION_ENTRY_START", "09:30") or ""),
             session_entry_end=str(os.getenv("LIVE_SESSION_ENTRY_END", "15:15") or ""),
-            volume_filter_index_relax=float(
-                os.getenv("LIVE_VOLUME_FILTER_INDEX_RELAX", "0.5") or "0.5"),
             # Regime-based target scaling: exit-side regime filter. Bigger
             # targets when the trade aligns with the HTF trend, smaller in
             # range/chop. Env-overridable multipliers and on/off.

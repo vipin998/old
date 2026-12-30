@@ -20,7 +20,6 @@ def _rows(start="2026-12-24 09:15:30+05:30", n=6, step_sec=10, price=100.0):
             "recv_ts_ist": ts,
             "exchange_ts": ts,
             "ltp": price + i,
-            "volume_cum": 0.0,
             "packet_type": "Quote Data",
         })
     return out
@@ -99,7 +98,6 @@ def test_tick_shape_matches_live_client():
     series = pd.Series({
         "recv_ts_ist": row["recv_ts_ist"],
         "exchange_ts": row["exchange_ts"],
-        "volume_cum": 0.0,
         "packet_type": "Quote Data",
         "_ltp": 100.0,
     })
@@ -125,7 +123,7 @@ def test_speed_positive_paces(tmp_path):
 def test_raises_when_no_ticks_after_start(tmp_path):
     p = tmp_path / "t.csv"
     _write_ticks(p, _rows(n=3, step_sec=10))  # 09:15:30..
-    with pytest.raises(ValueError, match="no ticks at/after"):
+    with pytest.raises(ValueError, match="no ticks inside the replay window"):
         HistoricalTickSource(str(p), speed=0, start_time="10:00")
 
 

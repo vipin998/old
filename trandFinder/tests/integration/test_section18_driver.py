@@ -104,7 +104,7 @@ def _cfg() -> BacktestConfig:
 
 def _tick(ts, ltp, valid=True):
     return LiveTick(recv_ts_ist=ts, exchange_ts=ts, ltp=ltp,
-                    volume_cum=1000.0, ltq=10.0, open_day=None, high_day=None,
+                    ltq=10.0, open_day=None, high_day=None,
                     low_day=None, close_prev=None, packet_type="Quote Data",
                     exchange_ts_valid=valid)
 
@@ -133,8 +133,7 @@ class TestSection18Driver:
         ])
         builder = FakeBuilder(forming={
             "datetime": TS(9, 31), "open": 100.5, "high": 101.0,
-            "low": 100.0, "close": 100.8, "volume": 50.0,
-            "volume_quality": 1.0, "provisional": True,
+            "low": 100.0, "close": 100.8, "provisional": True,
         })
         store = FakeStore()
         runtime = Section18Runtime(_cfg(), str(tmp_path / "s"), clock)
@@ -153,8 +152,7 @@ class TestSection18Driver:
     def test_finalized_bars_forwarded_to_runtime(self, tmp_path):
         clock = FakeClock()
         bar = {"datetime": TS(9, 55), "open": 25000.0, "high": 25001.0,
-               "low": 24999.0, "close": 25000.5, "volume": 100.0,
-               "volume_quality": 1.0}
+               "low": 24999.0, "close": 25000.5, }
         client = FakeClient([])
         builder = FakeBuilder()
         store = FakeStore()

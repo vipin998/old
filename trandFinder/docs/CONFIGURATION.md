@@ -36,7 +36,7 @@ Run: `python -m trading_engine.answers config/quick_Live_answers.txt`
 | 20 | initial capital | `100000` |
 | 21 | max stop per timeframe | `n` |
 | 22-23 | advanced targets JSON + path | `y` / `max_target_template.json` |
-| 24-31 | trailing, breakeven, volume (SMA 20 × 1.2), partial, stagnation, cooldown | `n n y n n n` |
+| 24-31 | trailing, breakeven, partial, stagnation, cooldown | `n n n n n` |
 | 32-42 | crossover (5°), pullback (0.5 ATR), breakout (5 bars), pattern-free (1.5×, 1min/2min, 1.5 ATR, momentum lead), blocked patterns | `y 5 y .5 y 5 y 1.5 (blank) 1.5 Y (blank)` |
 
 > **Preserved gotcha:** answer 23 (`max_target_template.json`) is resolved

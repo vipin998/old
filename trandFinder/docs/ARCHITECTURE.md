@@ -38,7 +38,7 @@ answers file ──► answers.py (strip '#', keep blanks) ──► main.py
                                               │    └─ DhanRepository REST warm-up (10 days)
                                               ├─ candles.LiveBarBuilder (reconcile_fn=repo)
                                               │    ├─ dedup.TickDedupRing
-                                              │    └─ bucket.BucketAccumulator (+VolumeDeltaTracker)
+                                              │    └─ bucket.BucketAccumulator
                                               ├─ market_data.LiveFeedClient (DhanHQ MarketFeed v2)
                                               │   └─ HISTORICAL: market_data.HistoricalTickSource
                                               │      (recorded ticks, same interface; clock → ReplayClock,
@@ -56,7 +56,7 @@ answers file ──► answers.py (strip '#', keep blanks) ──► main.py
                                                               ├─ MTF anchor trends (5m/15m/1h/1d)
                                                               ├─ strategies.EMAStrategy.generate_signals()
                                                               │    (indicators DAG, regime, entries,
-                                                              │     volume filter, SL/TP, blocklist)
+                                                              │     SL/TP, blocklist)
                                                               └─ execution.BacktestService.run()
                                                                    (bar-close exits, partials,
                                                                     trail, breakeven, EOD)

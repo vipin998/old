@@ -56,12 +56,6 @@ config/max_target_template.json
 n
 # Enable breakeven stop?
 n
-# Enable volume confirmation?
-y
-# Volume SMA period
-20
-# Volume multiplier
-1.2
 # Enable partial take-profit exits?
 n
 # Enable stagnation exit (close trade after N bars)?

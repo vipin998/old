@@ -13,7 +13,7 @@ from .spec import DataSourceSpec
 
 _log = logging.getLogger(__name__)
 
-CANONICAL_COLUMNS = ("datetime", "open", "high", "low", "close", "volume")
+CANONICAL_COLUMNS = ("datetime", "open", "high", "low", "close")
 
 
 def project_root() -> Path:
@@ -81,8 +81,6 @@ def normalize_historical_frame(
     missing = [c for c in ("datetime", "open", "high", "low", "close") if c not in out.columns]
     if missing:
         raise ValueError(f"Historical source missing required column(s): {missing}")
-    if "volume" not in out.columns:
-        out["volume"] = 0.0
 
     dt = pd.to_datetime(out["datetime"])
     if dt.dt.tz is None:
@@ -97,7 +95,7 @@ def normalize_historical_frame(
         raise ValueError(f"Unknown label_mode: {label_mode!r}")
     out["datetime"] = dt
 
-    for col in ("open", "high", "low", "close", "volume"):
+    for col in ("open", "high", "low", "close"):
         out[col] = pd.to_numeric(out[col], errors="coerce")
     out = out.sort_values("datetime", kind="mergesort")
     if dedupe:
@@ -169,7 +167,6 @@ def _resample_ohlcv(df: pd.DataFrame, rule: str) -> pd.DataFrame:
         "high": "max",
         "low": "min",
         "close": "last",
-        "volume": "sum",
     }
     out = (
         frame.resample(rule, closed="right", label="right")

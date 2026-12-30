@@ -16,10 +16,8 @@ The merged file can then be replayed from the market open:
         --ticks exports/live_feed_20261224/ticks_20261224_full.csv
 
 Known limits (documented in docs/liveBacktest.md): the synthesized morning
-is the live day's official REST bars (exact OHLC, recorded volumes); the
-afternoon keeps the real ticks whose ``volume_cum`` is 0, so afternoon
-tick-built volumes differ from the live session's (the same known
-divergence as any recorded-ticks replay).
+is the live day's official REST bars (exact OHLC); the afternoon keeps the
+real ticks, so afternoon tick-built prices match the live session's.
 """
 
 from __future__ import annotations

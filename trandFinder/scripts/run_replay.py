@@ -211,8 +211,7 @@ def _run(args) -> int:
 
             def fetch_daily(self, from_date, to_date, config=None):
                 return pd.DataFrame(
-                    columns=["datetime", "open", "high", "low", "close",
-                             "volume"])
+                    columns=["datetime", "open", "high", "low", "close"])
 
         _lr.DhanRepository = lambda *a, **k: _OfflineHist()
         if not warmup_path:

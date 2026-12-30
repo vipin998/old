@@ -61,7 +61,7 @@ class TimeframeOptimizer(OptimizerTfMixin):
         return (
             df.set_index("datetime")
               .resample(rule, closed="right", label="right")
-              .agg({"open":"first","high":"max","low":"min","close":"last","volume":"sum"})
+              .agg({"open":"first","high":"max","low":"min","close":"last"})
               .dropna()
               .reset_index()
         )
@@ -124,7 +124,7 @@ class TimeframeOptimizer(OptimizerTfMixin):
     def _merge_extended_frame(self, frame, extended):
         """Union of the existing frame and the fetched wider window."""
         cols = [c for c in
-                ("datetime", "open", "high", "low", "close", "volume")
+                ("datetime", "open", "high", "low", "close")
                 if c in frame.columns and c in extended.columns]
         if "datetime" not in cols:
             return extended

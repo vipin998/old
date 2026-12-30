@@ -32,11 +32,9 @@ def _bars(n=45, seed=11, flat_lead=0):
         close[i] = 25000.0
     high = close + rng.uniform(0.5, 6, n)
     low = close - rng.uniform(0.5, 6, n)
-    volume = rng.uniform(100, 5000, n)
     return pd.DataFrame({
         "datetime": idx, "open": close, "high": high, "low": low,
-        "close": close, "volume": volume, "volume_quality": 1.0,
-    })
+        "close": close, })
 
 
 def _reference(df, fast, slow, atr_period, adjust):
@@ -143,11 +141,11 @@ def test_first_bar_atr_is_none_like_batch():
                                       min_warmup_bars=30, config=cfg)
     state.apply({"datetime": pd.Timestamp("2026-01-05 09:15").tz_localize("Asia/Kolkata"),
                  "open": 100, "high": 105, "low": 95, "close": 100,
-                 "volume": 100, "volume_quality": 1.0})
+                 })
     assert state.atr is None
     state.apply({"datetime": pd.Timestamp("2026-01-05 09:16").tz_localize("Asia/Kolkata"),
                  "open": 100, "high": 110, "low": 100, "close": 108,
-                 "volume": 100, "volume_quality": 1.0})
+                 })
     tr = max(110 - 100, abs(110 - 100), abs(100 - 100))
     assert state.atr == pytest.approx(tr, abs=TOL)
 

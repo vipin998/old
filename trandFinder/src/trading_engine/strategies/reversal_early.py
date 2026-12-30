@@ -1,10 +1,10 @@
 """ReversalEarlyGate: early reversal entries for the legacy signal path.
 
 Late-entry fix (docs/Download reversal.md, §4–§7).  The legacy confirmation
-stack (trend filters, volume filter, market-state gate, regime router) can
-hold a valid reversal candidate out for tens of minutes - the Dec 29 trace
-entered the 2min SELL at 11:02 although the bearish EMA crossover and strong
-candles printed at 10:14-10:24.
+stack (trend filters, market-state gate, regime router) can hold a valid
+reversal candidate out for tens of minutes - the Dec 29 trace entered the
+2min SELL at 11:02 although the bearish EMA crossover and strong candles
+printed at 10:14-10:24.
 
 This gate re-instates ONE early entry per fresh EMA-crossover event when the
 completed-bar evidence is strong and every hard safety gate still passes:
@@ -23,10 +23,10 @@ completed-bar evidence is strong and every hard safety gate still passes:
 
 Hard vetoes (chop veto, session window, warm-up, forming, ATR/OHLC validity,
 cooldown, loss locks, risk rules) are NOT bypassed.  Quality filters (trend
-slope/alignment, volume, market state, regime router) are bypassed for the
-single re-instated bar per event only.  An expired event can never be
-revived by a later confirmed regime flip (late-entry protection); the normal
-confirmed path remains available for independent setups.
+slope/alignment, market state, regime router) are bypassed for the single
+re-instated bar per event only.  An expired event can never be revived by a
+later confirmed regime flip (late-entry protection); the normal confirmed
+path remains available for independent setups.
 
 Everything is disabled unless ``reversal_early_enabled=True`` (live env knob
 ``LIVE_EARLY_ENTRIES``).

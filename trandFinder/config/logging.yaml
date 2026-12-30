@@ -117,13 +117,13 @@ logging:
       enabled: true
       level: DEBUG
       path: logs/application.log
-      max_bytes: 100MB        # rolls over to application.log.1, .2, ... at 10 MB
-      backups: 500             # keep 5 rotated files (oldest overwritten)
+      max_bytes: 15MB        # rolls over to application.log.1, .2, ... at 10 MB
+      backups: 5000             # keep 5 rotated files (oldest overwritten)
     error_file:
       enabled: true
       level: ERROR
       path: logs/errors.log
-      max_bytes: 50MB
+      max_bytes: 15MB
       backups: 30
 
   # ---- Async pipeline (live trading: formatting/writing off the hot path) ----

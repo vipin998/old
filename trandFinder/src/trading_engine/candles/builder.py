@@ -1,4 +1,4 @@
-"""Convert live ticks into finalized 1-minute OHLCV bars.
+"""Convert live ticks into finalized 1-minute OHLC bars.
 
 Parity notes:
 - Bars are timestamped at the bucket *start* (09:15:00 for the first minute),
@@ -16,7 +16,7 @@ components, glued by a **template method** emission pipeline:
       -> dedup   (:class:`~trading_engine.candles.dedup.TickDedupRing`)
       -> order checks
       -> accumulate (:class:`~trading_engine.candles.bucket.BucketAccumulator`,
-                     state pattern, volume via the VolumeDeltaTracker strategy)
+                     state pattern)
       -> emit    (reconcile hook -> log -> store append -> counter)
 
 Locking lives only here, in the facade; the composed components are pure.
@@ -68,11 +68,6 @@ class LiveBarBuilder:
         self.duplicate_ticks = 0
         self.out_of_order_ticks = 0
 
-    @property
-    def volume_resets(self) -> int:
-        """Feed glitches detected by the volume-delta strategy."""
-        return self._bucket.volume.resets
-
     # ------------------------------------------------------------------
     # public API
     # ------------------------------------------------------------------
@@ -84,9 +79,7 @@ class LiveBarBuilder:
             return
 
         ts = _to_ist_timestamp(getattr(tick, "exchange_ts", None))
-        volume_cum = getattr(tick, "volume_cum", None)
-        ltq = getattr(tick, "ltq", None)
-        key = (ts.value, float(ltp), volume_cum)
+        key = (ts.value, float(ltp))
 
         finalized: List[Dict] = []
         with self._lock:
@@ -103,16 +96,13 @@ class LiveBarBuilder:
                 self.out_of_order_ticks += 1
                 return
 
-            if self._last_seen_ts is not None and ts.date() != self._last_seen_ts.date():
-                self._bucket.volume.reset_day()
-
             if self._bucket.forming and bucket > self._bucket.start:
                 finalized.append(self._bucket.finalize())
-                self._bucket.begin(bucket, ts, ltp, volume_cum, ltq)
+                self._bucket.begin(bucket, ts, ltp)
             elif not self._bucket.forming:
-                self._bucket.begin(bucket, ts, ltp, volume_cum, ltq)
+                self._bucket.begin(bucket, ts, ltp)
             else:
-                self._bucket.update(ts, ltp, volume_cum)
+                self._bucket.update(ts, ltp)
 
             if self._last_seen_ts is None or ts > self._last_seen_ts:
                 self._last_seen_ts = ts
@@ -140,7 +130,6 @@ class LiveBarBuilder:
                 "finalized_bars": self.finalized_bars,
                 "duplicate_ticks": self.duplicate_ticks,
                 "out_of_order_ticks": self.out_of_order_ticks,
-                "volume_resets": self.volume_resets,
                 "forming_bucket": str(self._bucket.start) if self._bucket.forming else "",
             }
 
@@ -156,10 +145,10 @@ class LiveBarBuilder:
             except Exception as exc:
                 self._log(f"reconciliation skipped for {bar.get('datetime')}: {exc}")
         _builder_log.debug(
-            "[bar] finalized %s | o=%.2f h=%.2f l=%.2f c=%.2f v=%.0f",
+            "[bar] finalized %s | o=%.2f h=%.2f l=%.2f c=%.2f",
             bar.get("datetime"),
             bar.get("open"), bar.get("high"), bar.get("low"),
-            bar.get("close"), bar.get("volume", 0.0),
+            bar.get("close"),
         )
         try:
             self._store.append_bar(bar)

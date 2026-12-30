@@ -25,7 +25,6 @@ def _frame(n: int = 50, seed: int = 7) -> pd.DataFrame:
         "high": close + 1.0,
         "low": close - 1.0,
         "close": close,
-        "volume": rng.uniform(1e3, 1e4, n),
     })
 
 

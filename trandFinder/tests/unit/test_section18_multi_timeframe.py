@@ -33,14 +33,12 @@ def _session_bars(seed=7):
     open_ = prev
     high = np.maximum(open_, close) + 1.5
     low = np.minimum(open_, close) - 1.5
-    volume = 1000 + (np.arange(len(IST_RANGE)) % 7) * 123.0
     return [
         {
             "datetime": ts,
             "open": float(o), "high": float(h), "low": float(l),
-            "close": float(c), "volume": float(v), "volume_quality": 1.0,
-        }
-        for ts, o, h, l, c, v in zip(IST_RANGE, open_, high, low, close, volume)
+            "close": float(c), }
+        for ts, o, h, l, c in zip(IST_RANGE, open_, high, low, close)
     ]
 
 
@@ -51,7 +49,7 @@ def _pandas_resample(bars, tf: int) -> pd.DataFrame:
         df.set_index("datetime")
         .resample(f"{tf}min", closed="right", label="right")
         .agg({"open": "first", "high": "max", "low": "min", "close": "last",
-              "volume": "sum"})
+              })
         .dropna()
         .reset_index()
     )
@@ -90,7 +88,7 @@ class TestAggregatorParity:
         assert len(got) == len(ref), (tf, len(got), len(ref))
         for g, (_, row) in zip(got, ref.iterrows()):
             assert pd.Timestamp(g["datetime"]) == pd.Timestamp(row["datetime"])
-            for col in ("open", "high", "low", "close", "volume"):
+            for col in ("open", "high", "low", "close", ):
                 assert abs(g[col] - float(row[col])) < 1e-9, (tf, col, g[col], row[col])
 
     def test_bucket_finalizes_at_right_edge_not_next_bucket(self):
@@ -99,24 +97,24 @@ class TestAggregatorParity:
         # when the 09:17 bar moves into the next bucket.
         agg = MultiTimeframeAggregator((2,))
         agg.update({"datetime": IST_RANGE[0], "open": 100, "high": 101,
-                    "low": 99, "close": 100.5, "volume": 10, "volume_quality": 1.0})
+                    "low": 99, "close": 100.5, })
         assert agg.finalized_bars(2) == []
         agg.update({"datetime": IST_RANGE[1], "open": 100.5, "high": 102,
-                    "low": 100, "close": 101.5, "volume": 20, "volume_quality": 1.0})
+                    "low": 100, "close": 101.5, })
         finalized = agg.finalized_bars(2)
         assert len(finalized) == 1
         bar = finalized[0]
         assert pd.Timestamp(bar["datetime"]).strftime("%H:%M") == "09:16"
         assert bar["open"] == 100 and bar["high"] == 102
         assert bar["low"] == 99 and bar["close"] == 101.5
-        assert bar["volume"] == 30 and bar["bars"] == 2
+        assert bar["bars"] == 2
 
     def test_duplicate_and_out_of_order_bars_ignored(self):
         agg = MultiTimeframeAggregator((1, 2))
         bar_a = {"datetime": IST_RANGE[0], "open": 100, "high": 101, "low": 99,
-                 "close": 100.5, "volume": 10, "volume_quality": 1.0}
+                 "close": 100.5, }
         bar_b = {"datetime": IST_RANGE[1], "open": 100.5, "high": 102, "low": 100,
-                 "close": 101.5, "volume": 20, "volume_quality": 1.0}
+                 "close": 101.5, }
         agg.update(bar_a)
         agg.update(bar_a)  # duplicate label
         agg.update(bar_b)
@@ -144,10 +142,10 @@ class TestAggregatorParity:
         agg = MultiTimeframeAggregator((5,))
         for ts in friday[-2:]:  # last bars of Friday
             agg.update({"datetime": ts, "open": 1, "high": 1, "low": 1,
-                        "close": 1, "volume": 1, "volume_quality": 1.0})
+                        "close": 1, })
         for ts in monday[:2]:
             agg.update({"datetime": ts, "open": 2, "high": 2, "low": 2,
-                        "close": 2, "volume": 1, "volume_quality": 1.0})
+                        "close": 2, })
         finalized = agg.finalized_bars(5)
         # Friday 15:29 -> label 15:30; Monday 09:15 is an exact boundary and
         # belongs to the (09:10, 09:15] bucket labelled 09:15.
@@ -160,7 +158,7 @@ class TestAggregatorParity:
         agg = MultiTimeframeAggregator((3,))
         ts = pd.Timestamp("2026-12-21 09:15").tz_localize(IST)
         agg.update({"datetime": ts, "open": 1, "high": 1, "low": 1,
-                    "close": 1, "volume": 1, "volume_quality": 1.0})
+                    "close": 1, })
         assert len(agg.finalized_bars(3)) == 1
 
 
@@ -173,8 +171,7 @@ class TestSeedingAndReadiness:
         return pd.DataFrame({
             "datetime": idx,
             "open": close, "high": close + 1, "low": close - 1,
-            "close": close, "volume": 1000.0, "volume_quality": 1.0,
-        })
+            "close": close, })
 
     def test_seed_does_not_count_as_emitted(self):
         agg = MultiTimeframeAggregator((1, 2, 3, 5))
@@ -203,13 +200,12 @@ class TestSeedingAndReadiness:
         # A live bar with a timestamp strictly after warm-up is folded once.
         ts = warmup["datetime"].iloc[-1] + pd.Timedelta(minutes=1)
         upd = agg.update({"datetime": ts, "open": 1, "high": 1, "low": 1,
-                          "close": 1, "volume": 1, "volume_quality": 1.0})
+                          "close": 1, })
         assert len(upd.finalized) == 1
         assert len(agg.finalized_bars(1)) == n_before + 1
         # Replaying a warm-up timestamp is ignored (duplicate).
         upd = agg.update({"datetime": warmup["datetime"].iloc[-1], "open": 9,
-                          "high": 9, "low": 9, "close": 9, "volume": 1,
-                          "volume_quality": 1.0})
+                          "high": 9, "low": 9, "close": 9, })
         assert len(upd.finalized) == 0
         assert len(agg.finalized_bars(1)) == n_before + 1
 
@@ -218,9 +214,9 @@ class TestPreview:
     def test_preview_exposes_forming_without_commit(self):
         agg = MultiTimeframeAggregator((2,))
         agg.update({"datetime": IST_RANGE[0], "open": 100, "high": 101,
-                    "low": 99, "close": 100.5, "volume": 10, "volume_quality": 1.0})
+                    "low": 99, "close": 100.5, })
         forming = {"datetime": IST_RANGE[1], "open": 100.5, "high": 103,
-                   "low": 100, "close": 102.5, "volume": 20, "volume_quality": 1.0}
+                   "low": 100, "close": 102.5, }
         preview = agg.preview(forming)
         assert preview[2]["provisional"] is True
         assert preview[2]["high"] == 103

@@ -8,7 +8,9 @@ replay and PAPER. Formulas mirror the batch strategy pipeline:
 * slopes   - ``degrees(arctan(ema.diff()))`` (IndicatorEngine)
 * ADX/DI   - Wilder EWM as in ``indicators.regime._compute_adx``
 * regime   - thresholds from ``indicators.regime._classify_regime``
-* VWAP     - session cumulative typical-price x volume / volume
+
+(legacy note)
+terms exist in this state; the early score is price-only.
 
 The confirmed state is updated ONLY from completed candles. ``preview()``
 applies a forming bar to a deep copy so early-entry can evaluate provisional
@@ -74,8 +76,8 @@ class IncrementalIndicatorState:
         self.candle_angle_outlier: bool = False
         self._atr_recent: Deque[float] = deque(maxlen=max(1, self.atr_period))
         self.session_day = None
-        self.vwap_num = 0.0
-        self.vwap_den = 0.0
+        # (legacy note)
+        # (legacy note)
         # regime state (mirrors indicators.regime)
         self._reg_fast_ema: Optional[float] = None
         self._reg_slow_ema: Optional[float] = None
@@ -111,14 +113,11 @@ class IncrementalIndicatorState:
         close = _pct(bar.get("close"))
         high = _pct(bar.get("high", close))
         low = _pct(bar.get("low", close))
-        volume = _pct(bar.get("volume", 0.0))
         if close <= 0:
             return
 
         if self.session_day is None or ts.date() != self.session_day:
             self.session_day = ts.date()
-            self.vwap_num = 0.0
-            self.vwap_den = 0.0
 
         # --- EMA fast/slow (mirrors IndicatorEngine: adjust=False default,
         # adjustable via ema_adjust_true) ---
@@ -226,12 +225,7 @@ class IncrementalIndicatorState:
                     )
         self.prev_candle_angle_deg = self.candle_angle_deg
 
-        # --- VWAP ---
-        typical = (high + low + close) / 3.0
-        self.vwap_num += typical * volume
-        self.vwap_den += volume
-
-        # --- regime features (mirrors indicators.regime._compute_adx) ---
+        # --- Regime features (mirrors indicators.regime._compute_adx) ---
         reg_fast_period = max(1, int(getattr(self.config, "regime_ema_fast", 5) or 5))
         reg_slow_period = max(1, int(getattr(self.config, "regime_ema_slow", 13) or 13))
         adx_period = max(1, int(getattr(self.config, "regime_adx_period", 14) or 14))
@@ -317,7 +311,6 @@ class IncrementalIndicatorState:
         atr = self.atr if self.atr is not None else 0.0
         ema_fast = self.ema_fast if self.ema_fast is not None else close
         ema_slow = self.ema_slow if self.ema_slow is not None else close
-        vwap = (self.vwap_num / self.vwap_den) if self.vwap_den > 0 else close
 
         # regime classification matching indicators.regime._classify_regime.
         # NaN semantics matter: when atr/di_sum/adx is undefined pandas
@@ -375,14 +368,14 @@ class IncrementalIndicatorState:
             breakout_dir = 0
         ema_gap_atr = (ema_fast - ema_slow) / atr if atr > 0 else 0.0
         slope_norm = (self.slope_fast_deg or 0.0) / 45.0
-        vwap_side = 1 if close > vwap else (-1 if close < vwap else 0)
         momentum_norm = momentum / atr if atr > 0 else 0.0
+        # The early score uses price-only factors with weights redistributed
+        # proportionally from the original five-factor mix.
         raw_score = (
-            0.35 * max(-1.0, min(1.0, ema_gap_atr))
-            + 0.20 * max(-1.0, min(1.0, slope_norm))
-            + 0.20 * max(-1.0, min(1.0, momentum_norm))
-            + 0.15 * vwap_side
-            + 0.10 * breakout_dir
+            (7.0 / 17.0) * max(-1.0, min(1.0, ema_gap_atr))
+            + (4.0 / 17.0) * max(-1.0, min(1.0, slope_norm))
+            + (4.0 / 17.0) * max(-1.0, min(1.0, momentum_norm))
+            + (2.0 / 17.0) * breakout_dir
         )
         direction_bias = 1 if raw_score > 0.15 else (-1 if raw_score < -0.15 else 0)
         early_min_bars = max(1, min(self.min_warmup_bars,
@@ -406,8 +399,6 @@ class IncrementalIndicatorState:
             "candle_angle_atr_deg": self.candle_angle_deg,
             "candle_body_atr_ratio": self.candle_body_atr_ratio,
             "candle_angle_outlier": self.candle_angle_outlier,
-            "vwap": vwap,
-            "vwap_side": vwap_side,
             "momentum": momentum,
             "breakout_dir": breakout_dir,
             "prior_high": prior_high,

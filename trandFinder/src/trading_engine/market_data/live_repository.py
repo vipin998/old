@@ -211,7 +211,7 @@ class LiveFeedRepository:
         df = df.copy()
         for col in LIVE_BAR_COLUMNS:
             if col not in df.columns:
-                df[col] = 1.0 if col == "volume_quality" else 0
+                df[col] = 0
         df = df[LIVE_BAR_COLUMNS].reset_index(drop=True)
         with self._warmup_lock:
             with self._lock:
@@ -265,12 +265,10 @@ class LiveFeedRepository:
             warm = pd.DataFrame(columns=LIVE_BAR_COLUMNS)
         else:
             warm = warm.copy()
-            if "volume_quality" not in warm.columns:
-                warm["volume_quality"] = 1.0
             warm = warm[[c for c in LIVE_BAR_COLUMNS if c in warm.columns]]
             for col in LIVE_BAR_COLUMNS:
                 if col not in warm.columns:
-                    warm[col] = 1.0 if col == "volume_quality" else 0
+                    warm[col] = 0
             warm = warm[LIVE_BAR_COLUMNS].sort_values("datetime").reset_index(drop=True)
 
         with self._lock:
@@ -337,7 +335,7 @@ class LiveFeedRepository:
                 frames.append(today_bar)
 
         if not frames:
-            return pd.DataFrame(columns=["datetime", "open", "high", "low", "close", "volume"])
+            return pd.DataFrame(columns=["datetime", "open", "high", "low", "close"])
         return pd.concat(frames, ignore_index=True).drop_duplicates(
             subset=["datetime"], keep="last"
         ).sort_values("datetime").reset_index(drop=True)
@@ -433,8 +431,6 @@ class LiveFeedRepository:
             "high": float(row["high"]),
             "low": float(row["low"]),
             "close": float(row["close"]),
-            "volume": float(row["volume"]) if pd.notna(row.get("volume")) else float(bar.get("volume", 0.0)),
-            "volume_quality": 1.0,
         }
 
     def _fetch_rest_minute(self, date_str: str, cfg):
@@ -527,7 +523,7 @@ class LiveFeedRepository:
             if today_bar is not None and not today_bar.empty:
                 frames.append(today_bar)
         if not frames:
-            return pd.DataFrame(columns=["datetime", "open", "high", "low", "close", "volume"])
+            return pd.DataFrame(columns=["datetime", "open", "high", "low", "close"])
         return pd.concat(frames, ignore_index=True).drop_duplicates(
             subset=["datetime"], keep="last"
         ).sort_values("datetime").reset_index(drop=True)
@@ -561,7 +557,6 @@ class LiveFeedRepository:
             "high": float(rows["high"].max()),
             "low": float(rows["low"].min()),
             "close": float(rows["close"].iloc[-1]),
-            "volume": float(rows["volume"].sum()),
         }
         return pd.DataFrame([bar])
 
@@ -574,7 +569,7 @@ class LiveFeedRepository:
         return (
             df.set_index("datetime")
             .resample(rule, closed="right", label="right")
-            .agg({"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"})
+            .agg({"open": "first", "high": "max", "low": "min", "close": "last"})
             .dropna()
             .reset_index()
         )

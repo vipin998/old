@@ -4,7 +4,7 @@ Used by the opt-in pattern trace (``TRADING_ENGINE_TRACE_PATTERNS=1``):
 for every candidate pattern bar the trace prints either a SIGNAL or a
 ``blocked (<reason>)`` line. ``fail_stage`` walks the funnel masks to name
 the exact filter that killed a bar, and ``stage_diag`` attaches the actual
-values (slopes, EMAs, volume, chop ratio, ...) to that reason.
+values (slopes, EMAs, chop ratio, ...) to that reason.
 """
 
 from __future__ import annotations
@@ -148,17 +148,6 @@ class TraceDiagnostics:
             up_at = int(up[pos]) if up is not None and pos < len(up) else "?"
             dn_at = int(dn[pos]) if dn is not None and pos < len(dn) else "?"
             return f"up_bars={up_at}/{n} dn_bars={dn_at}/{n}"
-        if stage == "volume":
-            sma = ctx.get("vol_sma")
-            sma_at = sma[pos] if sma is not None and pos < len(sma) else float("nan")
-            q = _v('volume_quality')
-            q = q if isinstance(q, float) and q == q else 1.0  # NaN -> 1.0 (matches the filter's fillna)
-            try:
-                vol_f = f"{float(_v('volume')):.0f}"
-            except (TypeError, ValueError):
-                vol_f = "nan"
-            return (f"vol={vol_f} sma={_f(sma_at)} mult={ctx.get('vol_mult')} "
-                    f"q={_f(q)} relax={_f(ctx.get('vol_relax', 1.0))} min_vol={ctx.get('vol_min')}")
         if stage == "atrnan":
             return f"atr={_f(_v('atr'))}"
         if stage == "range":

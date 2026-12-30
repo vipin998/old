@@ -651,7 +651,7 @@ phase section.
     `execution_state` + archive, `trades_<tf>.csv` for ledger-open presets used
     by `_resolve_carried_close`, winner signals for `latest_values`, export
     contract tests); JSONL is not the main sweep export format;
-  - logging already uses an async queue handler, so reduce high-volume routine
+  - logging already uses an async queue handler, so reduce high-frequency routine
     DEBUG records rather than rebuilding the logger framework; documented
     observed ~1.09 GB across `logs/application.log*`;
   - parallelism deferred to P2 with parent-only ledger/state writes, unique

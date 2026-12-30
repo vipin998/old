@@ -154,7 +154,7 @@ Retain your two-layer model: **execution TF** (EMA 9/15, candle pattern, slope, 
 
 ### Hard gates versus soft evidence
 - **Hard:** valid OHLCV, closed bar, session/expiry validity, no stale HTF values, side consistent with direction, configured candle body placement, risk and spread limits.
-- **Soft:** EMA slope strength/acceleration, ADX, volume, HTF alignment, candle-pattern quality, momentum, distance to EMA. Use weighted score with transparent threshold; never allow score to bypass risk gates.
+- **Soft:** EMA slope strength/acceleration, ADX, HTF alignment, candle-pattern quality, momentum, distance to EMA. Use weighted score with transparent threshold; never allow score to bypass risk gates.
 - Configurable body-below/above-EMA percentage: `100%` or `75%` using actual body interval intersection, with zero-body doji handled separately.
 - Candle/EMA 'angles' are not invariant to chart scaling. Prefer normalized slope `(EMA[t]-EMA[t-k])/(k*ATR[t])` and `atan` only for a consistent derived display; document denominator and zero-ATR behavior. Use symmetrical buy/sell sign conventions.
 - Separate sideways market handling: avoid trend-following entries when regime says sideways unless a dedicated mean-reversion strategy is explicitly qualified.

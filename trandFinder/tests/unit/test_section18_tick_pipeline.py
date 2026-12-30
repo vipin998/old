@@ -65,7 +65,7 @@ def _live_tick(valid=True, ts=None, ltp=100.0) -> LiveTick:
     return LiveTick(
         recv_ts_ist=ts or IST_TS(9, 30, 0),
         exchange_ts=ts or IST_TS(9, 30, 0),
-        ltp=ltp, volume_cum=1000.0, ltq=10.0,
+        ltp=ltp, ltq=10.0,
         open_day=None, high_day=None, low_day=None, close_prev=None,
         packet_type="Quote Data", exchange_ts_valid=valid,
     )
@@ -102,7 +102,7 @@ class TestTickNormalizer:
     def test_dict_input_resolves_ltt(self):
         norm = TickNormalizer(strict_exchange_time=True)
         dec = norm.normalize(
-            {"ltp": 100.0, "LTT": "09:30:10", "volume": 500.0},
+            {"ltp": 100.0, "LTT": "09:30:10"},
             recv_ts=IST_TS(9, 30, 12),
         )
         assert dec.accepted

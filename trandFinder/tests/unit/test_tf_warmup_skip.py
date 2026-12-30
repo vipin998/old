@@ -26,7 +26,7 @@ def _frame_1m(n: int = 400, seed: int = 7) -> pd.DataFrame:
                         tz="Asia/Kolkata")
     return pd.DataFrame(
         {"datetime": idx, "open": open_, "high": high, "low": low,
-         "close": close, "volume": rng.uniform(1e5, 1e6, n)}
+         "close": close}
     )
 
 
@@ -35,7 +35,7 @@ def _frame_4h(n: int = 17) -> pd.DataFrame:
                         tz="Asia/Kolkata")
     return pd.DataFrame(
         {"datetime": idx, "open": [100.0] * n, "high": [101.0] * n,
-         "low": [99.0] * n, "close": [100.5] * n, "volume": [1000.0] * n}
+         "low": [99.0] * n, "close": [100.5] * n}
     )
 
 

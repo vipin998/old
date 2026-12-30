@@ -1,9 +1,13 @@
 """EntryGates: post-entry filters applied after every entry path.
 
-Volume confirmation (with index relaxation), minimum bar range, the final
-direction gate, the trend-engine join, the NaN-ATR gate, the daily-bias
-direction gate, the session entry window and the rolling-chop entry veto.
-Every gate snaps its survivor counts into the sweep's funnel.
+Minimum bar range, the final direction gate, the trend-engine join, the
+NaN-ATR gate, the daily-bias direction gate, the session entry window and
+the rolling-chop entry veto. Every gate snaps its survivor counts into the
+sweep's funnel.
+
+No entry gate consults trade activity: entry confirmation was reduced to
+permanently (all presets, all timeframes, all entry paths, all execution
+modes). Only price-derived data is stored.
 """
 
 from __future__ import annotations
@@ -22,7 +26,7 @@ _log = logging.getLogger(__name__)
 
 
 class EntryGates:
-    """Post-entry gates: volume, range, direction, atr, bias, session, chop."""
+    """Post-entry gates: range, direction, atr, bias, session, chop."""
 
     @staticmethod
     def apply(ctx):
@@ -39,45 +43,6 @@ class EntryGates:
         def _snap(stage):
             ctx.funnel.snap(stage, long_entry, short_entry)
             _stage_counts.append((stage, int(long_entry.sum())))
-
-        # Volume confirmation: require entry bar volume > SMA × multiplier
-        vol_filter = getattr(config, "volume_filter", {})
-        if vol_filter and vol_filter.get("enabled", False) and "volume" in df.columns:
-            vol_period = int(vol_filter.get("volume_sma_period", 20) or 20)
-            vol_mult = float(vol_filter.get("volume_multiplier", 1.2) or 1.2)
-            if vol_mult > 0:
-                vol_sma = df["volume"].rolling(vol_period, min_periods=1).mean()
-
-                # Weight the threshold by volume quality so estimated
-                # (zero/NaN-filled) bars have a reduced effective threshold.
-                _quality = pd.Series(1.0, index=df.index)
-                if bool(getattr(config, "volume_quality_weight_enabled", True)) and "volume_quality" in df.columns:
-                    _quality = df["volume_quality"].fillna(1.0)
-
-                # Index-volume relaxation: IDX_I "volume" is noisy/estimated,
-                # so a full-strength filter rejects ~80% of otherwise valid
-                # entries. volume_filter_index_relax < 1 lowers the threshold.
-                _vol_relax = 1.0
-                if str(getattr(config, "instrument_type", "") or "").upper() == "INDEX":
-                    _vol_relax = float(getattr(config, "volume_filter_index_relax", 1.0) or 1.0)
-
-                vol_ok = df["volume"] >= vol_sma * vol_mult * _quality * _vol_relax
-
-                # Below the min-volume floor, treat the filter as passed — don't
-                # let unreliable (near-zero) volume data gate an entry decision.
-                min_vol = float(getattr(config, "min_volume_for_filter", 100) or 100)
-                if min_vol > 0:
-                    vol_ok = vol_ok | (df["volume"] < min_vol)
-
-                long_entry = long_entry & vol_ok
-                short_entry = short_entry & vol_ok
-                ctx.vol_ctx = {
-                    "sma": vol_sma.to_numpy(),
-                    "mult": vol_mult,
-                    "min_vol": min_vol,
-                    "relax": _vol_relax,
-                }
-        _snap("volume")
 
         # B4: Minimum bar range filter - skip entry when range is too small
         # Low-volatility bars have a higher chance of getting stopped out by noise.

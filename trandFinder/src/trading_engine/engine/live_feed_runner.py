@@ -128,7 +128,13 @@ class LiveFeedRunnerMixin:
         # sessions use a replay_<date> root: identical internal layout, but
         # the optionChain bridge only scans live_feed_* folders, so replay
         # execution state can never trigger real orders.
-        if data_mode == "HISTORICAL":
+        # TRADING_SESSION_DIR overrides the root for sandbox runs (e.g. a
+        # parallel shadow test while a production live_feed_* session is
+        # running); the bridge ignores folders outside live_feed_*.
+        session_dir_env = str(os.getenv("TRADING_SESSION_DIR", "") or "").strip()
+        if session_dir_env:
+            session_dir = session_dir_env
+        elif data_mode == "HISTORICAL":
             session_dir = str(_project_root() / "exports" / f"replay_{self._date_str()}")
         else:
             session_dir = str(
@@ -172,7 +178,7 @@ class LiveFeedRunnerMixin:
                         return pd.DataFrame()
                     def fetch_daily(self, from_date, to_date, config=None):
                         return pd.DataFrame(
-                            columns=["datetime", "open", "high", "low", "close", "volume"]
+                            columns=["datetime", "open", "high", "low", "close"]
                         )
                 try:
                     repo._historical = _OfflineHistorical()

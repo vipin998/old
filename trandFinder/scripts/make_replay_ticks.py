@@ -7,8 +7,7 @@ has recorded ticks yet, so this script synthesizes them from the recorded
 
 Synthesis per 1-minute bar: 4 ticks at +5/+20/+35/+50 seconds with prices
 open -> high -> low -> close, so the bar builder reconstructs the exact
-recorded OHLC; bar volume is distributed cumulatively so each rebuilt bar
-carries the recorded volume. ``packet_type`` is "Quote Data" (NIFTY index
+recorded OHLC. ``packet_type`` is "Quote Data" (NIFTY index
 segment: ``full`` degrades to ``quote``).
 
 Usage (from the project root)::
@@ -27,7 +26,7 @@ from pathlib import Path
 
 import pandas as pd
 
-TICK_COLUMNS = ["recv_ts_ist", "exchange_ts", "ltp", "volume_cum", "packet_type"]
+TICK_COLUMNS = ["recv_ts_ist", "exchange_ts", "ltp", "packet_type"]
 TICK_OFFSETS = (("open", 5), ("high", 20), ("low", 35), ("close", 50))
 
 
@@ -39,19 +38,15 @@ def make_ticks(bars_path: Path) -> pd.DataFrame:
     bars = bars.dropna(subset=["datetime"]).sort_values("datetime")
 
     rows = []
-    cum_vol = 0.0
     for _, bar in bars.iterrows():
         base = bar["datetime"]
-        vol = float(bar.get("volume", 0.0) or 0.0)
         for col, offset_sec in TICK_OFFSETS:
             ts = base + pd.Timedelta(seconds=offset_sec)
-            cum_vol += vol / len(TICK_OFFSETS)
             rows.append(
                 {
                     "recv_ts_ist": ts,
                     "exchange_ts": ts,
                     "ltp": float(bar[col]),
-                    "volume_cum": round(cum_vol, 6),
                     "packet_type": "Quote Data",
                 }
             )

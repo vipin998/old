@@ -7,8 +7,8 @@ recorded by a live session, this script rebuilds the tick stream:
 1. ``DhanRepository.fetch_intraday(date, date, 1)`` downloads the official
    1-minute bars for the session (needs valid DHAN_* credentials in .env);
 2. each bar is expanded into 4 ticks at +5/+20/+35/+50s with prices
-   open -> high -> low -> close, and volume distributed cumulatively - the
-   bar builder then reconstructs the EXACT downloaded OHLCV.
+   open -> high -> low -> close - the bar builder then reconstructs the
+   EXACT downloaded OHLC.
 
 So the replayed bars equal the live market's official 1-minute bars; only
 tick-level intra-minute timing is synthetic (same convention as

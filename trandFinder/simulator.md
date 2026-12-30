@@ -220,7 +220,7 @@ Each segment produces a deterministic price path over `n` bars:
 | `explicit_bars([...])` | exact OHLC bars for pattern geometry |
 | `pattern_snippet(kind, size)` | inject Pin/Engulfing/Big Body (bull/bear) at a chosen index |
 
-Each bar is built from `(open, high, low, close, volume)` with OHLC geometry
+Each bar is built from `(open, high, low, close)` with OHLC geometry
 enforced by construction:
 `high >= max(open, close) >= min(open, close) >= low` and `high >= low`.
 Rounding/tick size is configurable (e.g. NIFTY 0.05) so comparisons are
@@ -231,7 +231,7 @@ realistic.
 Snippets construct exact, readable candles:
 
 ```python
-# Bullish pin: body=1, lower wick=5, upper wick=0.2, volume optional
+# Bullish pin: body=1, lower wick=5, upper wick=0.2
 (open=100.0, high=101.2, low=95.0, close=101.0)
 
 # Bullish engulfing: previous bearish (101→100), current (99.5→103)
@@ -337,7 +337,7 @@ Three source modes in `sources.py`:
      (`bars_1m.csv`, warm-up CSVs, `signals_<tf>.csv` base columns), or any
      user-provided historical file.
    - Normalizes to canonical columns (`datetime, open, high, low, close,
-     volume`) and IST tz-aware datetimes; sorts and removes duplicate
+     OHLC`) and IST tz-aware datetimes; sorts and removes duplicate
      timestamps only when explicitly requested (`dedupe=True`).
    - Keeps the historical data immutable; all filtering/injections operate on
      a copy.

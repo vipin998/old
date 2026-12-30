@@ -115,9 +115,6 @@ def load_live_config_from_toml(path: str) -> BacktestConfig:
     improvements = _Section("improvements", doc.get("improvements", {}), {
         "trailing_stop": False,
         "breakeven": False,
-        "volume_filter": True,
-        "volume_sma_period": 20,
-        "volume_multiplier": 1.2,
         "partial_exits": False,
         "stagnation": False,
         "cooldown": False,
@@ -274,11 +271,6 @@ def load_live_config_from_toml(path: str) -> BacktestConfig:
             "enabled": bool(improvements.value("breakeven", cast=bool)),
             "breakeven_trigger_pct": 0.5,
             "breakeven_buffer_pct": 0.1,
-        },
-        volume_filter={
-            "enabled": bool(improvements.value("volume_filter", cast=bool)),
-            "volume_sma_period": int(improvements.value("volume_sma_period", cast=int)),
-            "volume_multiplier": float(improvements.value("volume_multiplier", cast=float)),
         },
         partial_exits={
             "enabled": bool(improvements.value("partial_exits", cast=bool)),

@@ -20,10 +20,9 @@ def _frame(n: int = 400, seed: int = 7) -> pd.DataFrame:
     open_ = close + rng.normal(0, 2, n)
     high = np.maximum(open_, close) + rng.uniform(0, 5, n)
     low = np.minimum(open_, close) - rng.uniform(0, 5, n)
-    volume = rng.uniform(1e5, 1e6, n)
     idx = pd.date_range("2026-01-05 09:15:00", periods=n, freq="1min", tz="Asia/Kolkata")
     return pd.DataFrame(
-        {"datetime": idx, "open": open_, "high": high, "low": low, "close": close, "volume": volume}
+        {"datetime": idx, "open": open_, "high": high, "low": low, "close": close, }
     )
 
 

@@ -163,7 +163,6 @@ def test_signals_validated_before_run() -> None:
         "high": [c + 0.5 for c in closes],
         "low": [c - 0.5 for c in closes],
         "close": closes,
-        "volume": [1000] * n,
     })
     signals = EMAStrategy().generate_signals(data, cfg)
     trades, out_signals = service.run(data, cfg, signals=signals, signals_validated=True)

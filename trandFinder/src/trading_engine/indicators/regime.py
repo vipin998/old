@@ -43,8 +43,6 @@ def _resample_ohlcv(df, minutes):
         "low": "min",
         "close": "last",
     }
-    if "volume" in frame.columns:
-        agg["volume"] = "sum"
     return (
         frame.resample(rule, closed="right", label="right")
         .agg(agg)

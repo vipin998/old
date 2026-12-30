@@ -40,7 +40,6 @@ def _write_ticks(path):
                 "recv_ts_ist": ts,
                 "exchange_ts": ts,
                 "ltp": price,
-                "volume_cum": 0.0,
                 "packet_type": "Quote Data",
             })
     pd.DataFrame(rows).to_csv(path, index=False)

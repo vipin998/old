@@ -113,7 +113,7 @@ class LiveBarStore:
         df = df.copy()
         for col in LIVE_BAR_COLUMNS:
             if col not in df.columns:
-                df[col] = 1.0 if col == "volume_quality" else 0
+                df[col] = 0
         df = df[LIVE_BAR_COLUMNS]
         with self._lock:
             self._repo.set_warmup(df)
@@ -131,7 +131,6 @@ class LiveBarStore:
     # ------------------------------------------------------------------
     def append_bar(self, bar: Dict) -> None:
         row = dict(bar)
-        row.setdefault("volume_quality", 1.0)
         # Normalise to the canonical column order; ignore extra audit fields.
         row = {col: row.get(col) for col in LIVE_BAR_COLUMNS}
         with self._lock:

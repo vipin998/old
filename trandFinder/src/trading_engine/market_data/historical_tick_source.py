@@ -77,8 +77,6 @@ class HistoricalTickSource:
             )
         if "recv_ts_ist" not in df.columns:
             df["recv_ts_ist"] = df["exchange_ts"]
-        if "volume_cum" not in df.columns:
-            df["volume_cum"] = 0.0
 
         exchange = pd.to_datetime(df["exchange_ts"], errors="coerce")
         if exchange.dt.tz is None:
@@ -97,8 +95,13 @@ class HistoricalTickSource:
             df = df[~bad_nan]
 
         # Live delivery is chronological; replay the same way. Out-of-order
-        # rows are a recording artifact - re-sort with a warning.
-        df = df.sort_values("_ts").reset_index(drop=True)
+        # rows are a recording artifact - re-sort with a warning. The sort
+        # MUST be stable: the recorded file is appended while a live session
+        # still writes it, and an unstable sort would let rows sharing the
+        # same exchange_ts permute relative to trailing (still-growing) file
+        # content - making replays non-deterministic run-to-run (doc phase 1
+        # requires deterministic replay parity).
+        df = df.sort_values("_ts", kind="stable").reset_index(drop=True)
         if not df["_ts"].is_monotonic_increasing:
             self._log("[historical] tick timestamps re-sorted chronologically")
 
@@ -115,19 +118,16 @@ class HistoricalTickSource:
             self._parse_time(end_time, close_t),
         ).replace(tzinfo=IST)
 
-        self._ticks = df[df["_ts"] >= start_ts].reset_index(drop=True)
+        # Slice the replay window UPFRONT (both bounds): everything outside
+        # it can never be drained, and cutting it before the sort keeps the
+        # loaded frame identical even when the source file is still being
+        # appended by a concurrent live session.
+        df = df[(df["_ts"] >= start_ts) & (df["_ts"] <= end_ts)].reset_index(drop=True)
+        self._ticks = df
         if self._ticks.empty:
             raise ValueError(
-                f"ticks file {path} has no ticks at/after "
-                f"{start_ts:%Y-%m-%d %H:%M:%S} (file covers "
-                f"{df['_ts'].min()} .. {df['_ts'].max()})"
-            )
-        first_after_end = self._ticks["_ts"].iloc[0] > end_ts
-        if first_after_end:
-            raise ValueError(
                 f"ticks file {path} has no ticks inside the replay window "
-                f"[{start_ts:%H:%M:%S}, {end_ts:%H:%M:%S}] - first tick is "
-                f"{self._ticks['_ts'].iloc[0]}"
+                f"[{start_ts:%H:%M:%S}, {end_ts:%H:%M:%S}]"
             )
         self._index = 0
         # Align the first drain window to the first tick's minute (exclusive
@@ -228,7 +228,6 @@ class HistoricalTickSource:
             recv_ts_ist=pd.Timestamp(recv),
             exchange_ts=pd.Timestamp(exchange_ts),
             ltp=float(row["_ltp"]),
-            volume_cum=float(row.get("volume_cum") or 0.0),
             ltq=None,
             open_day=None,
             high_day=None,

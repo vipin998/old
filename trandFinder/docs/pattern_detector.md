@@ -81,7 +81,7 @@ class PatternDetector:
 - With both additive flags `False`, the output columns are exactly the two
   legacy columns (legacy parity).
 
-Volume is **not** used by the legacy detector — detection is pure OHLC
+detection is pure OHLC
 geometry. Method-specific quality filters (historical Big Body baseline, wick
 percentages, EMA body position, ATR extension evidence) live in the separate
 `PatternEligibilityEvaluator` (Phase 4, default off).

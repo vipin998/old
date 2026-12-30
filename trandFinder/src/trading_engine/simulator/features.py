@@ -38,7 +38,6 @@ FEATURE_COLUMNS = (
     "entry_price",
     "stop_loss",
     "target",
-    "volume",
 )
 
 

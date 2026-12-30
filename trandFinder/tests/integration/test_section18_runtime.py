@@ -53,22 +53,18 @@ def _warmup(n=40):
     return pd.DataFrame({
         "datetime": idx,
         "open": close, "high": close + 1.0, "low": close - 1.0,
-        "close": close, "volume": 1000.0, "volume_quality": 1.0,
-    })
+        "close": close, })
 
 
 def _bar(ts, close, *, seed=200.0):
     return {
         "datetime": ts, "open": close - seed, "high": close + 1.0,
-        "low": close - 1.0, "close": close, "volume": 1000.0,
-        "volume_quality": 1.0,
-    }
+        "low": close - 1.0, "close": close, }
 
 
 def _tick(ts, ltp=100.0, valid=True):
     return LiveTick(
-        recv_ts_ist=ts, exchange_ts=ts, ltp=ltp, volume_cum=1000.0,
-        ltq=10.0, open_day=None, high_day=None, low_day=None,
+        recv_ts_ist=ts, exchange_ts=ts, ltp=ltp, ltq=10.0, open_day=None, high_day=None, low_day=None,
         close_prev=None, packet_type="Quote Data", exchange_ts_valid=valid,
     )
 

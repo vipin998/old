@@ -66,7 +66,7 @@ class NoDataDhanError(NonRetryableDhanError):
     """
 
 
-_OHLCV_COLUMNS = ["datetime", "open", "high", "low", "close", "volume"]
+_OHLC_COLUMNS = ["datetime", "open", "high", "low", "close"]
 
 _NO_DATA_MARKERS = (
     "dh-907",
@@ -186,7 +186,7 @@ def validate_fetched_data(
         return df
     if df is None or df.empty:
         if df is None:
-            return pd.DataFrame(columns=["datetime", "open", "high", "low", "close", "volume"])
+            return pd.DataFrame(columns=["datetime", "open", "high", "low", "close"])
         near_window = int(getattr(config, "date_empty_near_present_window_days",
                                    BacktestConfig.date_empty_near_present_window_days)) if config else BacktestConfig.date_empty_near_present_window_days
         today = datetime.now().date()
@@ -260,17 +260,6 @@ def validate_fetched_data(
                   f"> {spike_pct}%; flagged is_event_gap=True")
             df.loc[gap_mask, "is_event_gap"] = True
 
-    zero_streak_max = int(getattr(config, "data_zero_volume_streak_max", 20)) if config is not None else 20
-    if "volume" in df.columns and zero_streak_max > 0:
-        zero = (df["volume"] == 0).astype(int)
-        streak = zero.groupby((zero != zero.shift()).cumsum()).cumsum()
-        max_streak = int(streak.max()) if not streak.empty else 0
-        if max_streak > zero_streak_max:
-            print(f"  [VALIDATE] {max_streak} consecutive zero-volume bars detected "
-                   f"(max allowed: {zero_streak_max}) -- likely holiday or data gap; "
-                  f"returning empty DataFrame")
-            return pd.DataFrame(columns=df.columns)
-
     min_pct = float(getattr(config, "data_completeness_min_pct", 90.0)) if config is not None else 90.0
     expected = _calculate_expected_bars(from_date, to_date, interval, config)
     if expected > 0:
@@ -283,77 +272,6 @@ def validate_fetched_data(
                 "[dhan] data completeness %d/%d bars (%.1f%%) below %.1f%% threshold",
                 actual, expected, pct_complete, min_pct,
             )
-
-    df = _apply_volume_quality(df, config)
-    return df
-
-
-def _apply_volume_quality(df: pd.DataFrame, config=None) -> pd.DataFrame:
-    """Distinguish volume=0 (anomaly) from volume=NaN (missing field).
-
-    Adds a ``volume_quality`` column:
-        1.0 = actual volume from API
-        0.5 = filled from median (zero-volume anomaly)
-        0.0 = filled from carry-forward (NaN/missing volume)
-
-    volume=NaN is filled via carry-forward (quality 0). volume=0 is filled via
-    the configured method (median by default, quality 0.5).
-    """
-    if df is None or df.empty:
-        return df
-
-    df = df.copy()
-
-    if "volume" not in df.columns:
-        df["volume"] = 1.0
-        df["volume_quality"] = 0.0
-        return df
-
-    df["volume"] = pd.to_numeric(df["volume"], errors="coerce")
-    df["volume_quality"] = 1.0
-
-    method = str(getattr(config, "volume_zero_fill_method", "median") or "median") if config is not None else "median"
-    crosscheck_atr = bool(getattr(config, "volume_crosscheck_with_atr", True)) if config is not None else True
-
-    # ---- NaN volume (missing field) -> carry-forward, quality = 0 ----
-    nan_mask = df["volume"].isna()
-    if nan_mask.any():
-        df["volume"] = df["volume"].ffill()
-        df.loc[nan_mask, "volume_quality"] = 0.0
-        print(f"  [VOLUME] {int(nan_mask.sum())} NaN volume bar(s) filled via carry-forward")
-
-    # Leading / all-NaN fallback: back-fill, then a configured default.
-    if df["volume"].isna().any():
-        df["volume"] = df["volume"].bfill()
-        still_nan = df["volume"].isna()
-        if still_nan.any():
-            df.loc[still_nan, "volume"] = 1000.0
-            df.loc[still_nan, "volume_quality"] = 0.0
-
-    # ---- Zero volume (anomaly) -> fill per method, quality = 0.5 ----
-    zero_mask = df["volume"] == 0
-    if zero_mask.any():
-        if method == "skip":
-            df.loc[zero_mask, "volume_quality"] = 0.5
-        else:
-            nonzero = df["volume"].where(df["volume"] != 0)
-            med_vol = nonzero.rolling(20, min_periods=1).median()
-
-            if method == "carry_forward":
-                fill = nonzero.ffill()
-            else:
-                fill = med_vol
-                if crosscheck_atr:
-                    rng = df["high"] - df["low"]
-                    med_rng = rng.rolling(20, min_periods=1).median().replace(0, float("nan"))
-                    ratio = (rng / med_rng).clip(0.25, 4.0).fillna(1.0)
-                    fill = fill * ratio
-
-            fill = fill.fillna(1000.0)
-            df.loc[zero_mask, "volume"] = fill[zero_mask]
-            df.loc[zero_mask, "volume_quality"] = 0.5
-            for idx in df.index[zero_mask]:
-                print(f"  [VOLUME] Zero volume at bar {idx}, filled with {df.loc[idx, 'volume']:.0f}")
 
     return df
 
@@ -575,7 +493,7 @@ class DhanRepository(MarketDataRepository):
                     oi=False,
                 )
             except NoDataDhanError:
-                return pd.DataFrame(columns=_OHLCV_COLUMNS)
+                return pd.DataFrame(columns=_OHLC_COLUMNS)
             return self._to_df(raw)
 
         ordered, missing = self._run_parallel(fetch, chunks, config=config)
@@ -604,7 +522,7 @@ class DhanRepository(MarketDataRepository):
         requested_from = datetime.fromisoformat(str(from_date)).date()
         requested_to = datetime.fromisoformat(str(to_date)).date()
         if requested_to < requested_from:
-            return pd.DataFrame(columns=_OHLCV_COLUMNS)
+            return pd.DataFrame(columns=_OHLC_COLUMNS)
 
         # Dhan's daily endpoint uses a non-inclusive to_date and rejects dates
         # in the future. The bar for today itself cannot be requested yet (it
@@ -612,7 +530,7 @@ class DhanRepository(MarketDataRepository):
         # today's daily bar from intraday data instead.
         today = ist_today()
         if requested_from >= today:
-            return pd.DataFrame(columns=_OHLCV_COLUMNS)
+            return pd.DataFrame(columns=_OHLC_COLUMNS)
 
         # Dhan's daily endpoint drops the first and/or last date of short ranges
         # (it behaves like an exclusive range). Fetch one padding day on each
@@ -635,7 +553,7 @@ class DhanRepository(MarketDataRepository):
                     oi=False,
                 )
             except NoDataDhanError:
-                return pd.DataFrame(columns=_OHLCV_COLUMNS)
+                return pd.DataFrame(columns=_OHLC_COLUMNS)
             return self._to_df(raw)
 
         ordered, missing = self._run_parallel(fetch, chunks, config=config)
@@ -792,7 +710,7 @@ class DhanRepository(MarketDataRepository):
 
     def _assemble_chunks(self, ordered: OrderedDict, missing: List[int],
                          interval: int | None, config=None) -> pd.DataFrame:
-        cols = ["datetime", "open", "high", "low", "close", "volume"]
+        cols = ["datetime", "open", "high", "low", "close"]
         sort_after_merge = bool(getattr(config, "chunk_sort_after_merge", True)) if config is not None else True
         overlap_dedup = bool(getattr(config, "chunk_overlap_dedup", True)) if config is not None else True
 
@@ -986,7 +904,7 @@ class DhanRepository(MarketDataRepository):
         if raw is None or not isinstance(raw, dict):
             raise ValueError(f"Dhan response is None or not a dict (raw={type(raw).__name__}). "
                              f"Possible auth token expiry or API failure.")
-        for k in ["open", "high", "low", "close", "volume", "timestamp"]:
+        for k in ["open", "high", "low", "close", "timestamp"]:
             if k not in raw:
                 raise ValueError(f"Dhan response missing {k}: {raw}")
 
@@ -1013,10 +931,7 @@ class DhanRepository(MarketDataRepository):
             "high": raw["high"],
             "low": raw["low"],
             "close": raw["close"],
-            "volume": raw["volume"],
         })
-        # Keep rows where only volume is missing so the volume-quality pass can
-        # distinguish volume=NaN (missing field) from volume=0 (anomaly).
         df = df.dropna(subset=["datetime", "open", "high", "low", "close"])
         return df.sort_values("datetime").reset_index(drop=True)
 
@@ -1029,7 +944,7 @@ class DhanRepository(MarketDataRepository):
         return (
             df.set_index("datetime")
             .resample(rule, closed="right", label="right")
-            .agg({"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"})
+            .agg({"open": "first", "high": "max", "low": "min", "close": "last"})
             .dropna()
             .reset_index()
         )

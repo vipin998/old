@@ -19,12 +19,11 @@ def _config(**overrides) -> BacktestConfig:
     return cfg
 
 
-def _tick(ts: str, ltp: float, volume_cum=None, ltq=None):
+def _tick(ts: str, ltp: float, ltq=None):
     return SimpleNamespace(
         recv_ts_ist=pd.Timestamp(ts).tz_localize("Asia/Kolkata"),
         exchange_ts=pd.Timestamp(ts).tz_localize("Asia/Kolkata"),
         ltp=ltp,
-        volume_cum=volume_cum,
         ltq=ltq,
         open_day=None,
         high_day=None,
@@ -39,7 +38,7 @@ def store(tmp_path):
     return LiveBarStore(str(tmp_path), config=_config(), logger=None)
 
 
-def test_builds_ohlcv_from_ticks(store) -> None:
+def test_builds_ohlc_from_ticks(store) -> None:
     builder = LiveBarBuilder(_config(), store)
     builder.on_tick(_tick("2026-01-05 09:15:10", 100.0, 1000))
     builder.on_tick(_tick("2026-01-05 09:15:30", 101.0, 1500))
@@ -55,14 +54,14 @@ def test_builds_ohlcv_from_ticks(store) -> None:
     assert first["high"] == pytest.approx(101.0)
     assert first["low"] == pytest.approx(99.5)
     assert first["close"] == pytest.approx(99.5)
-    assert first["volume"] == pytest.approx(1000.0)  # 2000 - 1000 cumulative delta
+    assert set(first.index) == {"datetime", "open", "high", "low", "close"}
 
 
 def test_duplicate_ticks_ignored(store) -> None:
     builder = LiveBarBuilder(_config(), store)
     tick = _tick("2026-01-05 09:15:10", 100.0, 1000)
     builder.on_tick(tick)
-    builder.on_tick(tick)  # same (ts, ltp, volume) key
+    builder.on_tick(tick)  # same (ts, ltp) key
     builder.flush_expired(now=pd.Timestamp("2026-01-05 09:16:00").tz_localize("Asia/Kolkata"))
     assert builder.duplicate_ticks == 1
     assert store.live_bar_count() == 1
@@ -76,16 +75,6 @@ def test_out_of_order_ticks_ignored(store) -> None:
     builder.flush_expired(now=pd.Timestamp("2026-01-05 09:17:00").tz_localize("Asia/Kolkata"))
     bars = store.live_bars_df()
     assert len(bars) == 1
-
-
-def test_volume_reset_counts_once(store) -> None:
-    builder = LiveBarBuilder(_config(), store)
-    builder.on_tick(_tick("2026-01-05 09:15:10", 100.0, 1000))
-    builder.on_tick(_tick("2026-01-05 09:15:30", 100.5, 500))  # reset: cum dropped
-    builder.flush_expired(now=pd.Timestamp("2026-01-05 09:16:00").tz_localize("Asia/Kolkata"))
-    assert builder.volume_resets == 1
-    bar = store.live_bars_df().iloc[0]
-    assert bar["volume"] == pytest.approx(500.0)
 
 
 def test_reconcile_replaces_bar(store) -> None:
@@ -103,8 +92,7 @@ def test_store_persists_bars(tmp_path) -> None:
     store.append_bar({
         "datetime": pd.Timestamp("2026-01-05 09:15:00").tz_localize("Asia/Kolkata"),
         "open": 1.0, "high": 2.0, "low": 0.5, "close": 1.5,
-        "volume": 100.0, "volume_quality": 1.0,
-    })
+        })
     store.close()
     assert (tmp_path / "bars_1m.csv").exists()
     persisted = pd.read_csv(tmp_path / "bars_1m.csv")
@@ -117,12 +105,10 @@ def test_store_warmup_and_bars_merge_keep_warmup(tmp_path) -> None:
     ts = pd.Timestamp("2026-01-05 09:15:00").tz_localize("Asia/Kolkata")
     store.set_warmup_bars(pd.DataFrame([{
         "datetime": ts, "open": 10.0, "high": 11.0, "low": 9.0,
-        "close": 10.5, "volume": 100.0, "volume_quality": 1.0,
-    }]), persist=False)
+        "close": 10.5, }]), persist=False)
     store.append_bar({
         "datetime": ts, "open": 10.1, "high": 11.2, "low": 8.9,
-        "close": 10.6, "volume": 50.0, "volume_quality": 1.0,
-    })
+        "close": 10.6, })
     merged = store.bars_1m_df(include_warmup=True)
     # The store returns both rows (warmup first, stable order); the repository
     # performs the keep="first" dedup so the REST warm-up bar wins.
@@ -140,12 +126,10 @@ def test_malformed_stored_bar_is_rejected_by_pattern_detector(tmp_path) -> None:
     # First bar is a valid bullish pin; second bar has high < max(open, close).
     store.append_bar({
         "datetime": ts0, "open": 100.0, "high": 101.2, "low": 95.0,
-        "close": 101.0, "volume": 100.0, "volume_quality": 1.0,
-    })
+        "close": 101.0, })
     store.append_bar({
         "datetime": ts1, "open": 100.0, "high": 100.5, "low": 95.0,
-        "close": 101.0, "volume": 100.0, "volume_quality": 1.0,
-    })
+        "close": 101.0, })
     bars = store.live_bars_df()
     bars["atr"] = [1.0, 1.0]
     bars["ema_fast"] = [100.0, 100.0]

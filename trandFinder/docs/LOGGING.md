@@ -187,7 +187,7 @@ Select-String "\[strategy\] pattern:" logs\application.log
 
 Block reasons: `warmup` (indicator warm-up), `forming-bar` (incomplete bar),
 `opening-bell` (09:15–09:30), `blocked-pattern` (config blocklist),
-`longs-disabled` / `shorts-disabled`, `entry-filter` (trend/volume/window/
+`longs-disabled` / `shorts-disabled`, `entry-filter` (trend/window/
 chop/regime gates). This trace is **off by default** — a full sweep holds
 tens of thousands of candidate bars.
 

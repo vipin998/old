@@ -259,7 +259,7 @@ def mark_partial_sessions(df: pd.DataFrame,
     ``session_open + margin`` (late open); the last day is classified partial
     when its last bar ends before ``session_close - margin`` (early close).
     This detects backtest ranges that begin mid-session (partial first day) or
-    end mid-session (partial last day), where session-context indicators (VWAP,
+    end mid-session (partial last day), where session-context indicators (
     session VAH/VAL, ORB range) and seeded rolling calculations (ATR) are
     computed on incomplete data.
 

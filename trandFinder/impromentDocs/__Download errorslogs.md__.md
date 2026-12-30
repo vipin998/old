@@ -118,7 +118,7 @@ The application is producing records faster than the queue listener can consume 
 4. Instrument queue depth, enqueue wait, listener throughput, dropped-by-level, file write latency and rotation.
 5. Verify listener shutdown drains the queue; flush audit events before confirming an execution-state commit.
 6. Consider bounded blocking for critical records with a fail-safe alert; do not indefinitely block the trading loop.
-7. Increase queue capacity only after reducing log volume and measuring throughput.
+7. Increase queue capacity only after reducing log output and measuring throughput.
 
 **Acceptance tests:** Stress 27-preset full sweeps and 12-worker execution; assert zero lost audit events, bounded memory, visible drop counters, successful shutdown flush and acceptable scan latency.
 

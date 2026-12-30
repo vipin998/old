@@ -80,10 +80,10 @@ def test_resolve_answers_path_fallbacks(tmp_path, monkeypatch) -> None:
     assert resolve_answers_path("nope.txt") == Path("nope.txt")
 def test_quick_live_answers_file_contract(quick_live_answers) -> None:
     """The canonical answers file must keep its exact stdin contract:
-    46 answer lines, first one answering main.py's menu, 45 for collect()
+    43 answer lines, first one answering main.py's menu, 42 for collect()
     (including the DATA_MODE prompt; replay date/speed are EOF-safe and
     answered via env for non-interactive HISTORICAL runs)."""
-    assert len(quick_live_answers) == 46
+    assert len(quick_live_answers) == 43
     assert quick_live_answers[0] == "1"
     # The collect() answers must start with the blank symbol + data source 2.
     assert quick_live_answers[1] == ""

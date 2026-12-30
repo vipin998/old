@@ -1,9 +1,9 @@
 """Unit tests for the small candle-aggregation components.
 
-Covers the classes extracted from builder.py / store.py: the volume-delta
-strategy, the bucket state machine, the dedup ring, the in-memory
-repository (trim policy) and the CSV persistence adapters. The facade
-behaviour itself is covered by test_candles.py.
+Covers the classes extracted from builder.py / store.py: the bucket state
+machine, the dedup ring, the in-memory repository (trim policy) and the CSV
+persistence adapters. The facade behaviour itself is covered by
+test_candles.py.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pandas as pd
 import pytest
 
-from trading_engine.candles.bucket import BucketAccumulator, VolumeDeltaTracker
+from trading_engine.candles.bucket import BucketAccumulator
 from trading_engine.candles.dedup import TickDedupRing
 from trading_engine.candles.persistence import BarCsvWriter, TickCsvWriter
 from trading_engine.candles.repository import BarMemoryStore
@@ -27,64 +27,18 @@ def _ts(text: str) -> pd.Timestamp:
     return pd.Timestamp(text).tz_localize(IST)
 
 
-# ---------------------------------------------------------------- volume
-
-
-def test_volume_delta_accumulates_and_counts_resets() -> None:
-    tracker = VolumeDeltaTracker()
-    tracker.begin(1000, first_ltq=50)
-    assert tracker.value == pytest.approx(50.0)  # seeded by ltq before any baseline
-    tracker.apply(1500)
-    assert tracker.value == pytest.approx(550.0)  # +500 delta
-    tracker.apply(2100)
-    assert tracker.value == pytest.approx(1150.0)  # +600 delta
-    assert tracker.resets == 0
-    tracker.apply(300)  # glitch: cumulative dropped
-    assert tracker.resets == 1
-    assert tracker.value == pytest.approx(1450.0)  # 1150 + count 300 once
-
-
-def test_volume_delta_ignores_missing_values() -> None:
-    tracker = VolumeDeltaTracker()
-    tracker.begin(None, first_ltq=25)
-    assert tracker.value == pytest.approx(25.0)  # ltq fallback
-    tracker.apply(None)
-    tracker.apply("not-a-number")
-    tracker.apply(float("nan"))
-    assert tracker.value == pytest.approx(25.0)
-    assert tracker.resets == 0
-
-
-def test_volume_delta_day_rollover_rebaselines() -> None:
-    tracker = VolumeDeltaTracker()
-    tracker.begin(1000)
-    tracker.apply(1200)
-    assert tracker.value == pytest.approx(200.0)
-    tracker.reset_day()
-    tracker.begin(50, first_ltq=5)
-    assert tracker.value == pytest.approx(5.0)  # new day: ltq seeds the bar
-
-
-def test_volume_delta_begin_resets_per_bar() -> None:
-    tracker = VolumeDeltaTracker()
-    tracker.begin(1000)
-    tracker.apply(1500)  # bar 1 volume = 500
-    tracker.begin(1500)  # bar 2 starts at same cumulative
-    assert tracker.value == pytest.approx(0.0)
-
-
 # ----------------------------------------------------------------- bucket
 
 
 def test_bucket_lifecycle_and_out_of_order_widening() -> None:
     bucket = BucketAccumulator()
     assert not bucket.forming
-    bucket.begin(_ts("2026-01-05 09:15:00"), _ts("2026-01-05 09:15:10"), 100.0, 1000)
+    bucket.begin(_ts("2026-01-05 09:15:00"), _ts("2026-01-05 09:15:10"), 100.0)
     assert bucket.forming
-    bucket.update(_ts("2026-01-05 09:15:30"), 101.0, 1500)
+    bucket.update(_ts("2026-01-05 09:15:30"), 101.0)
     # out-of-order tick inside the same bucket: may widen high/low/open
-    bucket.update(_ts("2026-01-05 09:15:05"), 99.0, None)
-    bucket.update(_ts("2026-01-05 09:15:50"), 99.5, 2000)
+    bucket.update(_ts("2026-01-05 09:15:05"), 99.0)
+    bucket.update(_ts("2026-01-05 09:15:50"), 99.5)
 
     bar = bucket.finalize()
     assert not bucket.forming
@@ -93,18 +47,8 @@ def test_bucket_lifecycle_and_out_of_order_widening() -> None:
     assert bar["high"] == pytest.approx(101.0)
     assert bar["low"] == pytest.approx(99.0)
     assert bar["close"] == pytest.approx(99.5)   # last chronological tick
-    assert bar["volume"] == pytest.approx(1000.0)
+    assert set(bar.keys()) == {"datetime", "open", "high", "low", "close"}
     assert bucket.last_finalized_start == _ts("2026-01-05 09:15:00")
-
-
-def test_bucket_injected_volume_strategy_shared_resets() -> None:
-    tracker = VolumeDeltaTracker()
-    bucket = BucketAccumulator(volume=tracker)
-    bucket.begin(_ts("2026-01-05 09:15:00"), _ts("2026-01-05 09:15:10"), 100.0, 1000)
-    bucket.update(_ts("2026-01-05 09:15:30"), 100.0, 400)
-    assert tracker.resets == 1
-    bar = bucket.finalize()
-    assert bar["volume"] == pytest.approx(400.0)
 
 
 # ------------------------------------------------------------------ dedup
@@ -126,7 +70,7 @@ def test_dedup_ring_remembers_and_evicts() -> None:
 def _bar(ts: str, open_price: float = 10.0) -> dict:
     return {
         "datetime": _ts(ts), "open": open_price, "high": 11.0, "low": 9.0,
-        "close": 10.5, "volume": 100.0, "volume_quality": 1.0,
+        "close": 10.5,
     }
 
 
@@ -191,7 +135,7 @@ def test_tick_csv_writer_header_flush_and_close(tmp_path) -> None:
     writer = TickCsvWriter(str(path))
     tick = SimpleNamespace(
         recv_ts_ist="2026-01-05 09:15:00", exchange_ts="2026-01-05 09:15:00",
-        ltp=100.0, volume_cum=1000.0, packet_type="Quote Data",
+        ltp=100.0, packet_type="Quote Data",
     )
     for _ in range(101):
         writer.write(tick)

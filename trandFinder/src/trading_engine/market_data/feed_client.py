@@ -30,7 +30,6 @@ class LiveTick:
     recv_ts_ist: pd.Timestamp
     exchange_ts: pd.Timestamp
     ltp: float
-    volume_cum: Optional[float]
     ltq: Optional[float]
     open_day: Optional[float]
     high_day: Optional[float]
@@ -374,7 +373,6 @@ class LiveFeedClient:
             except (TypeError, ValueError):
                 return None
 
-        volume_cum = _int("volume")
         ltq = _int("LTQ")
         if ltq is None and packet_type == "Ticker Data":
             ltq = None
@@ -383,7 +381,6 @@ class LiveFeedClient:
             recv_ts_ist=recv,
             exchange_ts=exchange_ts,
             ltp=ltp,
-            volume_cum=volume_cum,
             ltq=ltq,
             open_day=_float("open"),
             high_day=_float("high"),

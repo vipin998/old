@@ -1714,7 +1714,7 @@ def _get_controller() -> Optional[LoggingController]:
 
 # ---------------------------------------------------------------------------
 # Routine logging profile (75Seconds §4.4): SWEEP_LOG_PROFILE=routine lowers
-# high-volume per-bar/per-preset DEBUG modules to INFO for live AND replay,
+# chatty per-bar/per-preset DEBUG modules to INFO for live AND replay,
 # while WARNING/ERROR/exception traces and audit lines stay visible.
 # TRADING_ENGINE_TRACE=1 (or SWEEP_LOG_PROFILE=verbose) restores full DEBUG.
 # ---------------------------------------------------------------------------

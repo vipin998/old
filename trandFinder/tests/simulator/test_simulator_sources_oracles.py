@@ -55,7 +55,7 @@ def test_normalize_historical_frame_mapping_shift_and_validation() -> None:
     out = normalize_historical_frame(
         raw,
         columns={"datetime": "Date", "open": "O", "high": "H", "low": "L",
-                 "close": "C", "volume": "V"},
+                 "close": "C"},
         label_mode="right_relabel",
         timeframe_minutes=1,
         validate_ohlc=True,
@@ -98,8 +98,7 @@ def test_historical_source_slice_fixture_resample_and_immutability(tmp_path) -> 
             "high": np.arange(12, dtype=float) + 101.0,
             "low": np.arange(12, dtype=float) + 99.0,
             "close": np.arange(12, dtype=float) + 100.5,
-            "volume": 1.0,
-        }
+            }
     )
     raw_copy = raw.copy()
     src2 = DataSourceSpec(
@@ -109,7 +108,6 @@ def test_historical_source_slice_fixture_resample_and_immutability(tmp_path) -> 
     res = HistoricalSource(src2, timeframe="1min").load()
     pd.testing.assert_frame_equal(raw, raw_copy)  # source frame immutable
     assert len(res) == 4
-    assert res["volume"].iloc[0] == pytest.approx(3.0)
 
     # Replay adapter works and missing fixture fails loudly.
     replay = ReplayHistoricalSource(DataSourceSpec(mode="replay", frame=raw)).load()
@@ -129,7 +127,6 @@ def test_hybrid_source_appends_synthetic_tail_after_real_history() -> None:
             "high": [101.0] * 10,
             "low": [99.0] * 10,
             "close": [100.5] * 10,
-            "volume": [100.0] * 10,
         }
     )
     src = DataSourceSpec(
@@ -178,7 +175,6 @@ def test_orb_oracle_matches_production(tf: str) -> None:
             "high": [101.0 + 0.5 * i for i in range(n)],
             "low": [99.0 - 0.1 * i for i in range(n)],
             "close": [100.0 + 0.2 * i for i in range(n)],
-            "volume": [100.0] * n,
         }
     )
     cfg = BacktestConfig(
@@ -215,7 +211,6 @@ def test_orb_oracle_missing_bucket_and_legacy_branch() -> None:
             "high": [101.0, 102.0, 103.0, 104.0, 105.0],
             "low": [99.0, 98.0, 97.0, 96.0, 95.0],
             "close": [100.5] * 5,
-            "volume": [100.0] * 5,
         }
     )
     cfg = BacktestConfig(
@@ -257,7 +252,6 @@ def test_pattern_oracle_matches_production_generated_and_injected() -> None:
             "high": highs,
             "low": lows,
             "close": closes,
-            "volume": np.full(n, 100.0),
         }
     )
     # Inject special faults at a few known rows.

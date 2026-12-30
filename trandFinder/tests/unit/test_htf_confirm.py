@@ -108,7 +108,6 @@ def test_all_htf_columns_are_lagged_before_strategy_reads_them() -> None:
             "high": [101.0] * 4,
             "low": [99.0] * 4,
             "close": [100.5] * 4,
-            "volume": [100.0] * 4,
         }
     )
     anchor = pd.DataFrame(

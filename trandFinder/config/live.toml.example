@@ -42,9 +42,6 @@ target_config = "config/max_target_template.json"
 [improvements]
 trailing_stop = false
 breakeven = false
-volume_filter = true
-volume_sma_period = 20
-volume_multiplier = 1.2
 partial_exits = false
 stagnation = false
 cooldown = false                 # live envelope re-enables a 2-bar cooldown anyway

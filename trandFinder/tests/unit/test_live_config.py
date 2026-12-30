@@ -67,9 +67,6 @@ capital = 100000
 target_config = "config/max_target_template.json"
 
 [improvements]
-volume_filter = true
-volume_sma_period = 20
-volume_multiplier = 1.2
 
 [entries]
 crossover = true
@@ -105,7 +102,6 @@ def test_toml_loader_reproduces_quick_live(tmp_path, monkeypatch) -> None:
     assert cfg.run_all_presets is True  # preset "0"
     assert cfg.live_feed_warmup_days == 10
     assert cfg.live_feed_trigger_tf == "1min"
-    assert cfg.volume_filter["enabled"] is True
     assert cfg.allow_crossover_entry is True
     assert cfg.crossover_min_slope == 5.0
     assert cfg.allow_pattern_free_entry is True

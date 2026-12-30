@@ -75,24 +75,6 @@ def test_live_regime_router_can_be_disabled(monkeypatch, value) -> None:
     assert out.cooldown_enabled is True
 
 
-def test_live_volume_filter_removed_by_default(monkeypatch) -> None:
-    monkeypatch.delenv("LIVE_VOLUME_FILTER", raising=False)
-    cfg = _base(volume_filter={"enabled": True, "volume_sma_period": 20,
-                               "volume_multiplier": 1.2})
-    out = apply_preset_feature_overrides(cfg, "11", live=True)
-    assert out.volume_filter["enabled"] is False
-    # SMA period / multiplier are preserved for a future re-enable.
-    assert out.volume_filter["volume_sma_period"] == 20
-    assert out.volume_filter["volume_multiplier"] == 1.2
-
-
-def test_live_volume_filter_can_be_re_enabled(monkeypatch) -> None:
-    monkeypatch.setenv("LIVE_VOLUME_FILTER", "1")
-    cfg = _base(volume_filter={"enabled": True, "volume_sma_period": 20,
-                               "volume_multiplier": 1.2})
-    out = apply_preset_feature_overrides(cfg, "11", live=True)
-    assert out.volume_filter["enabled"] is True
-
 
 def test_live_slope_accel_removed_by_default(monkeypatch) -> None:
     monkeypatch.delenv("LIVE_SLOPE_ACCEL_LOOKBACK", raising=False)
@@ -199,13 +181,9 @@ def test_live_tf_min_tp_sl_env_override(monkeypatch) -> None:
     assert out.tf_suitability_min_tp_sl_ratio == pytest.approx(1.1)
 
 
-def test_non_live_keeps_volume_and_accel(monkeypatch) -> None:
-    monkeypatch.delenv("LIVE_VOLUME_FILTER", raising=False)
+def test_non_live_keeps_slope_accel_default(monkeypatch) -> None:
     monkeypatch.delenv("LIVE_SLOPE_ACCEL_LOOKBACK", raising=False)
-    cfg = _base(volume_filter={"enabled": True, "volume_sma_period": 20,
-                               "volume_multiplier": 1.2})
-    out = apply_preset_feature_overrides(cfg, "11", live=False)
-    assert out.volume_filter["enabled"] is True
+    out = apply_preset_feature_overrides(_base(), "11", live=False)
     assert out.slope_acceleration_lookback == 2  # untouched off-live
 
 

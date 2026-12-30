@@ -26,7 +26,6 @@ def _frame(times, *, day="2026-01-05") -> pd.DataFrame:
             "high": [101.0 + i * 0.5 for i in range(n)],
             "low": [99.0 - i * 0.1 for i in range(n)],
             "close": [100.0 + i * 0.2 for i in range(n)],
-            "volume": [100.0] * n,
         }
     )
 

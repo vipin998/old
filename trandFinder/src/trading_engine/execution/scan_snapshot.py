@@ -61,7 +61,7 @@ def _content_hash(frames: Dict[str, pd.DataFrame]) -> str:
             digest.update(b"none")
             continue
         digest.update(str(len(frame)).encode("utf-8"))
-        for col in ("open", "high", "low", "close", "volume"):
+        for col in ("open", "high", "low", "close"):
             if col in frame.columns:
                 digest.update(frame[col].to_numpy(dtype="float64").tobytes())
     return digest.hexdigest()
@@ -224,7 +224,6 @@ def resample_ohlcv(df: pd.DataFrame, rule: str) -> pd.DataFrame:
                 "high": "max",
                 "low": "min",
                 "close": "last",
-                "volume": "sum",
             }
         )
         .dropna()

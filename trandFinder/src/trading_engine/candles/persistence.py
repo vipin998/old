@@ -67,11 +67,10 @@ class TickCsvWriter:
         self._written += 1
         try:
             self._fh.write(
-                "%s,%s,%s,%s,%s\n" % (
+                "%s,%s,%s,%s\n" % (
                     getattr(tick, "recv_ts_ist", ""),
                     getattr(tick, "exchange_ts", ""),
                     getattr(tick, "ltp", ""),
-                    getattr(tick, "volume_cum", ""),
                     getattr(tick, "packet_type", ""),
                 )
             )

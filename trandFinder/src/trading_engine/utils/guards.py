@@ -324,9 +324,9 @@ def isolate_ohlcv(df, config=None):
     if mode == "shared":
         return df
     if mode == "minimal":
-        ohlcv = [c for c in ["open", "high", "low", "close", "volume", "datetime"]
-                  if c in df.columns]
-        return df[ohlcv].copy()
+        ohlc = [c for c in ["open", "high", "low", "close", "datetime"]
+                if c in df.columns]
+        return df[ohlc].copy()
     return df.copy()
 
 

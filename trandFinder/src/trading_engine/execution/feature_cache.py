@@ -59,10 +59,10 @@ def feature_cache_scope(cache: Optional["FeatureCache"]) -> Iterator[
 
 
 def _frame_token(df: pd.DataFrame) -> str:
-    """Compact identity of the OHLCV payload (same spirit as the legacy
-    ``LIVE_INDICATOR_CACHE`` md5 key, extended to the full OHLCV set)."""
+    """Compact identity of the OHLC payload (same spirit as the legacy
+    ``LIVE_INDICATOR_CACHE`` md5 key, extended to the full OHLC set)."""
     payload = []
-    for col in ("open", "high", "low", "close", "volume"):
+    for col in ("open", "high", "low", "close"):
         if col in df.columns:
             payload.append(df[col].to_numpy(dtype="float64").tobytes())
     digest = hashlib.md5(b"".join(payload)).hexdigest()  # noqa: S324 (identity only)

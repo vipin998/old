@@ -453,6 +453,33 @@ class SweepFinalizeMixin:
         if live_mode:
             self._print_active_signal_table(ranked, base_dir)
 
+        # 8b) Shadow candidate discovery (doc §13 phase 2): additive only -
+        # collects all preset/TF candidates and their dispositions. It never
+        # changes winner selection, execution state or orders. Any failure
+        # here is swallowed so discovery can never break the sweep.
+        shadow_summary: dict = {}
+        if bool(getattr(base_config, "candidate_discovery_v2", False)):
+            try:
+                from trading_engine.engine.shadow_discovery import run_shadow_discovery
+
+                shadow_summary = run_shadow_discovery(
+                    base_dir,
+                    state_dir,
+                    ranked,
+                    base_config,
+                    run_id=(
+                        f"{'live' if live_mode else 'backtest'}_"
+                        f"{self._now().strftime('%Y%m%d_%H%M%S')}"
+                    ),
+                    symbol=str(getattr(base_config, "symbol", "NIFTY") or "NIFTY"),
+                    session_key=self._date_str(),
+                    now=self._now(),
+                    live_mode=bool(live_mode),
+                    winner_row=winner,
+                ) or {}
+            except Exception as exc:  # noqa: BLE001 - shadow never breaks the sweep
+                _log.warning("[shadow] discovery failed (ignored): %s", exc)
+
         # 9) Sweep manifest: publish only after all required outputs were
         # attempted; explicitly identifies failed presets and missing TFs.
         expected_presets = [str(k) for k in (meta.get("expected_presets") or [])]
@@ -490,6 +517,20 @@ class SweepFinalizeMixin:
             "results_count": len(results),
             "rankable_count": len(rankable_results),
             "failed_count": len(failed_rows),
+            "shadow_discovery": {
+                "enabled": bool(getattr(base_config, "candidate_discovery_v2", False)),
+                "candidate_count": int(shadow_summary.get("candidate_count", 0) or 0),
+                "unique_market_events": int(
+                    shadow_summary.get("unique_market_events", 0) or 0
+                ),
+                "decision": str(shadow_summary.get("decision", "") or ""),
+                "reason_codes": list(shadow_summary.get("reason_codes") or []),
+                "candidates_csv": str(shadow_summary.get("candidates_csv", "") or ""),
+                "decision_record": str(
+                    shadow_summary.get("decision_record", "") or ""
+                ),
+                "winner_signal": int(shadow_summary.get("winner_signal", 0) or 0),
+            },
         }
         try:
             self._write_sweep_outcome(base_dir, state_dir, manifest)

@@ -7,7 +7,7 @@ The heavy lifting lives in focused pipeline classes, one job per file:
 - ``PatternDetector``   - candle patterns + position/ATR-floor clearing
 - ``TrendFilters``      - the directional filter chain (up/down masks)
 - ``EntryAssembler``    - alternative entries + regime/trend engine
-- ``EntryGates``        - volume/range/direction/ATR/bias/session/chop gates
+- ``EntryGates``        - range/direction/ATR/bias/session/chop gates
 - ``SignalBuilder``     - signal assembly, labeling, blocklist/cooldown
 - ``ExitPlanner``       - SL/TP, target widening/scaling, validation
 - ``SignalSuppressor``  - blank signal columns for suppressed rows
@@ -266,11 +266,6 @@ class EMAStrategy:
             _trace_ctx["side_min_gap"] = (
                 df["close"].rolling(10, min_periods=1).std().fillna(0).to_numpy() * 0.05
             )
-            if ctx.vol_ctx:
-                _trace_ctx["vol_sma"] = ctx.vol_ctx["sma"]
-                _trace_ctx["vol_mult"] = ctx.vol_ctx["mult"]
-                _trace_ctx["vol_min"] = ctx.vol_ctx["min_vol"]
-                _trace_ctx["vol_relax"] = ctx.vol_ctx["relax"]
             if ctx.min_range_atr > 0:
                 _trace_ctx["min_range"] = (df["atr"] * ctx.min_range_atr).to_numpy()
             if ctx.chop_max > 0 and "close" in df.columns:
@@ -325,7 +320,7 @@ class EMAStrategy:
                 print(f"  [LIVE] Suppressed {forming_signal_count} signal(s) on forming bar(s)")
 
         # Suppress signals on partial sessions (include mode). Session-context
-        # indicators (VWAP, session VAH/VAL, ORB range) are undefined on partial
+        # indicators (session VAH/VAL, ORB range) are undefined on partial
         # days; any signal that fired there is dropped so partial-day data can't
         # corrupt results.
         if handling == "include" and "is_partial_session" in df.columns:

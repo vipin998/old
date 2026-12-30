@@ -507,20 +507,10 @@ class InputHandler:
             if be_buffer:
                 breakeven_stop["breakeven_buffer_pct"] = float(be_buffer)
 
-        # Volume filter
-        vol_enabled = input('Enable volume confirmation? [y/N]: ').strip().lower() == 'y'
-        volume_filter = {
-            "enabled": vol_enabled,
-            "volume_sma_period": 20,
-            "volume_multiplier": 1.2,
-        }
-        if vol_enabled:
-            vol_period = input('  Volume SMA period default 20: ').strip()
-            if vol_period:
-                volume_filter["volume_sma_period"] = int(vol_period)
-            vol_mult = input('  Volume multiplier default 1.2: ').strip()
-            if vol_mult:
-                volume_filter["volume_multiplier"] = float(vol_mult)
+        # (legacy note)
+        # (legacy note)
+        # No prompt is asked here; legacy answers files keep working because
+        # the removed question and its three answers were deleted together.
 
         # Partial exits
         partial_enabled = input('Enable partial take-profit exits? [y/N]: ').strip().lower() == 'y'
@@ -678,7 +668,6 @@ class InputHandler:
             param_ranges=param_ranges,
             trailing_stop=trailing_stop,
             breakeven_stop=breakeven_stop,
-            volume_filter=volume_filter,
             partial_exits=partial_exits,
             stagnation_exit_enabled=stag_enabled,
             stagnation_bars=stag_bars,
