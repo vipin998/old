@@ -2,6 +2,7 @@ import logging
 import time
 
 import numpy as np
+import pandas as pd
 
 _dag_log = logging.getLogger(__name__)
 
@@ -172,6 +173,178 @@ def _topological_sort(indicators):
 
 
 # ---------------------------------------------------------------------------
+# candle angle (ATR-normalized; batch parity with the incremental path)
+#
+# The ratio is preserved raw (including 0.0 doji and negative bear bodies);
+# the derived angle applies the hard quality gates: finite positive ATR at or
+# above the floor (inclusive), |body/ATR| strictly above the body floor,
+# volatility-outlier exclusion, and NaN (never 0) for every rejected bar.
+# ---------------------------------------------------------------------------
+
+def _compute_candle_body_atr_ratio(df, config):
+    """Raw (close - open) / ATR ratio, preserved exactly.
+
+    NaN wherever ATR is non-positive or non-finite; a doji yields exactly 0.0
+    (the ratio is preserved, not dropped - see test_candle_angle.py).
+    """
+    atr = pd.to_numeric(df["atr"], errors="coerce")
+    atr_safe = atr.where((atr > 0) & np.isfinite(atr))
+    return (df["close"] - df["open"]) / atr_safe
+
+
+def _compute_candle_angle_outlier(df, config):
+    """Volatility-outlier mask: ATR more than ``mult`` x its rolling mean.
+
+    ``candle_angle_atr_outlier_mult <= 0`` disables the check entirely.
+    The rolling window is the resolved ATR period (or ``atr_period_override``
+    when set); incomplete windows are never outliers.
+    """
+    mult = float(getattr(config, "candle_angle_atr_outlier_mult", 0.0) or 0.0)
+    if mult <= 0:
+        return pd.Series(False, index=df.index, dtype=bool)
+    override = getattr(config, "atr_period_override", None)
+    period = max(1, int(override)) if override is not None else _resolve_atr_period(config)
+    atr = pd.to_numeric(df["atr"], errors="coerce")
+    base = atr.rolling(period, min_periods=period).mean()
+    return (atr > mult * base).fillna(False).astype(bool)
+
+
+def _compute_candle_angle_atr_deg(df, config):
+    """ATR-normalized candle angle in degrees (arctan of body/ATR ratio).
+
+    Reuses precomputed ``candle_body_atr_ratio`` / ``candle_angle_outlier``
+    columns when present. Rejected bars (bad ATR, negligible body, outlier)
+    are NaN - never a silent zero.
+    """
+    atr = pd.to_numeric(df["atr"], errors="coerce")
+    if "candle_body_atr_ratio" in df.columns:
+        ratio = pd.to_numeric(df["candle_body_atr_ratio"], errors="coerce")
+    else:
+        ratio = _compute_candle_body_atr_ratio(df, config)
+    if "candle_angle_outlier" in df.columns:
+        outlier = df["candle_angle_outlier"].fillna(False).astype(bool)
+    else:
+        outlier = _compute_candle_angle_outlier(df, config)
+
+    min_atr = float(getattr(config, "candle_angle_min_atr", 0.0) or 0.0)
+    min_body = float(getattr(config, "candle_angle_min_body_atr", 0.0) or 0.0)
+
+    atr_ok = np.isfinite(atr) & (atr >= min_atr)
+    body_ok = ratio.abs() > (min_body if min_body > 0 else 0.0)
+    valid = atr_ok & body_ok & np.isfinite(ratio) & ~outlier.to_numpy()
+    angle = np.where(valid.to_numpy(), np.degrees(np.arctan(ratio)), np.nan)
+    return pd.Series(angle, index=df.index)
+
+
+def validate_candle_angle_inputs(df, config, *, ignore_first_bar: bool = False):
+    """Hard input-quality gate for the candle-angle computation.
+
+    Raises ValueError on non-finite OHLC or an excessive share of invalid
+    (non-finite / non-positive) ATR bars. ``candle_angle_enabled=False``
+    opts out. A leading warm-up NaN in ATR is tolerated while its share is
+    within ``candle_angle_max_bad_atr_pct``.
+
+    ``ignore_first_bar=True`` additionally exempts the FIRST bar's ATR from
+    the bad share: the pipeline's ewm ATR always seeds a leading NaN (its
+    TR needs the previous close), so a tiny warm-up frame must not trip the
+    share limit because of the unavoidable seed.  Direct callers (tests /
+    audits) default to False and get the strict contract.
+    """
+    if not bool(getattr(config, "candle_angle_enabled", True)):
+        return
+    ohlc_cols = [c for c in ("open", "high", "low", "close") if c in df.columns]
+    if ohlc_cols:
+        finite = np.isfinite(
+            pd.to_numeric(df[ohlc_cols].stack(), errors="coerce")
+        )
+        if not bool(finite.all()):
+            raise ValueError(
+                "[candle-angle] Input validation failed: non-finite OHLC "
+                "values present"
+            )
+    if "atr" in df.columns and len(df) > 0:
+        atr = pd.to_numeric(df["atr"], errors="coerce")
+        bad = ~np.isfinite(atr) | (atr <= 0)
+        if ignore_first_bar:
+            bad = bad.copy()
+            bad.iloc[0] = False  # the single-bar frame IS the seed bar
+        bad_count = int(bad.sum())
+        bad_pct = bad_count / len(atr) * 100.0
+        max_bad = float(
+            getattr(config, "candle_angle_max_bad_atr_pct", 5.0) or 0.0
+        )
+        if bad_pct > max_bad:
+            raise ValueError(
+                f"[candle-angle] ATR invalid: {bad_count}/{len(atr)} bars "
+                f"({bad_pct:.1f}% > {max_bad:.1f}% limit)"
+            )
+
+
+def log_candle_events(df, config):
+    """Count (and log) EMA crossovers + candle-angle formations.
+
+    Both boundaries are inclusive (angle == min_deg counts as a formation;
+    an equal-EMA prior bar counts as a crossover); a formation requires the
+    PREVIOUS bar to be on the other side so it cannot re-fire every bar.
+    Returns counts keyed by ``ema_cross_up``/``ema_cross_dn`` and
+    ``angle_form_bull``/``angle_form_bear``.
+    """
+    counts = {
+        "angle_form_bull": 0, "angle_form_bear": 0,
+        "ema_cross_up": 0, "ema_cross_dn": 0,
+    }
+
+    if bool(getattr(config, "log_ema_crossovers", True)) and {
+        "ema_fast", "ema_slow"
+    } <= set(df.columns):
+        fast = pd.to_numeric(df["ema_fast"], errors="coerce")
+        slow = pd.to_numeric(df["ema_slow"], errors="coerce")
+        up = (fast > slow) & (fast.shift(1) <= slow.shift(1))
+        dn = (fast < slow) & (fast.shift(1) >= slow.shift(1))
+        counts["ema_cross_up"] = int(up.fillna(False).sum())
+        counts["ema_cross_dn"] = int(dn.fillna(False).sum())
+        for idx in df.index[up.fillna(False)]:
+            _dag_log.info(
+                "[ema-cross] UP @ %s fast=%.2f slow=%.2f",
+                df["datetime"].at[idx] if "datetime" in df.columns else idx,
+                float(fast.at[idx]), float(slow.at[idx]),
+            )
+        for idx in df.index[dn.fillna(False)]:
+            _dag_log.info(
+                "[ema-cross] DOWN @ %s fast=%.2f slow=%.2f",
+                df["datetime"].at[idx] if "datetime" in df.columns else idx,
+                float(fast.at[idx]), float(slow.at[idx]),
+            )
+
+    if bool(getattr(config, "log_candle_angle_events", True)) and (
+        "candle_angle_atr_deg" in df.columns
+    ):
+        angle = pd.to_numeric(df["candle_angle_atr_deg"], errors="coerce")
+        ratio = (
+            pd.to_numeric(df["candle_body_atr_ratio"], errors="coerce")
+            if "candle_body_atr_ratio" in df.columns else pd.Series(np.nan, index=df.index)
+        )
+        min_deg = float(getattr(config, "candle_angle_min_deg", 15.0) or 15.0)
+        bull = (angle >= min_deg) & (angle.shift(1) < min_deg)
+        bear = (angle <= -min_deg) & (angle.shift(1) > -min_deg)
+        counts["angle_form_bull"] = int(bull.fillna(False).sum())
+        counts["angle_form_bear"] = int(bear.fillna(False).sum())
+        for idx in df.index[bull.fillna(False)]:
+            _dag_log.info(
+                "[candle-angle] BULL form @ %s angle=%.1f deg body_atr=%.3f",
+                df["datetime"].at[idx] if "datetime" in df.columns else idx,
+                float(angle.at[idx]), float(ratio.at[idx]),
+            )
+        for idx in df.index[bear.fillna(False)]:
+            _dag_log.info(
+                "[candle-angle] BEAR form @ %s angle=%.1f deg body_atr=%.3f",
+                df["datetime"].at[idx] if "datetime" in df.columns else idx,
+                float(angle.at[idx]), float(ratio.at[idx]),
+            )
+    return counts
+
+
+# ---------------------------------------------------------------------------
 # freshness tracking
 # ---------------------------------------------------------------------------
 
@@ -258,6 +431,23 @@ def compute_indicators_dag(df, config):
 
         if elapsed > 0.010:
             print(f"  [DAG] {name}: {elapsed*1000:.1f}ms")
+
+    # Candle-angle columns are computed AFTER the DAG loop on purpose: they
+    # are derived quality columns, not sanitized indicators - a rejected bar
+    # (doji / bad ATR / outlier) must stay NaN, never ffilled or zeroed.
+    if bool(getattr(config, "candle_angle_enabled", True)):
+        # The pipeline's ewm ATR seeds a leading NaN by construction; the
+        # seed bar is exempt from the bad-ATR share limit.
+        validate_candle_angle_inputs(df, config, ignore_first_bar=True)
+        df["candle_body_atr_ratio"] = _compute_candle_body_atr_ratio(df, config)
+        df["candle_angle_outlier"] = _compute_candle_angle_outlier(df, config)
+        df["candle_angle_atr_deg"] = _compute_candle_angle_atr_deg(df, config)
+        counts = log_candle_events(df, config)
+        _dag_log.info(
+            "[candle-angle] events | ema_up=%d ema_dn=%d bull=%d bear=%d",
+            counts["ema_cross_up"], counts["ema_cross_dn"],
+            counts["angle_form_bull"], counts["angle_form_bear"],
+        )
 
     return df
 

@@ -157,11 +157,17 @@ class BacktestConfig:
     live_feed_persist_bars: bool = True
     live_feed_reconcile_tolerance_pts: float = 0.05
     live_feed_max_memory_bars: int = 20000
-    # Default lowered from 10: the per-iteration pruning added to
-    # _run_live_feed_iteration keeps the session dir at ~3 runs (~2 MB)
-    # instead of ~190 runs / 52,683 files / 238 MB per day.
-    live_feed_keep_last_runs: int = 3
+    # Per-iteration pruning of run_* directories. 0 = keep every run
+    # (user-requested 2026-12-29; a full session then holds ~350 runs x
+    # 32 presets x ~10 CSVs ≈ 52,683 files / ~238 MB). 3 = keep only the
+    # 3 most recent (~2 MB). Env-overridable via LIVE_FEED_KEEP_LAST_RUNS.
+    live_feed_keep_last_runs: int = 0
     live_feed_include_warmup_trades: bool = False
+    # Minimum TP/SL ratio for a preset to run on sub-10min timeframes
+    # (optimizer_tf suitability gate). Lowered for scalp/high-WR presets in
+    # the live envelope (see presets.py) and env-overridable via
+    # LIVE_TF_MIN_TP_SL.
+    tf_suitability_min_tp_sl_ratio: float = 1.5
 
     # ---- DATA_MODE (LIVE | HISTORICAL) ----
     # HISTORICAL runs the identical live pipeline fed by recorded ticks
@@ -247,6 +253,12 @@ class BacktestConfig:
     allow_crossover_entry: bool = False
     # Minimum fast EMA slope (degrees) for crossover to count; 0 = no minimum
     crossover_min_slope: float = 0.0
+    # Candle-body confluence for crossover entries: the crossing candle (or a
+    # candle within crossover_candle_lookback_bars after it) must print a
+    # decisive body in the trade direction (|candle_angle_atr_deg| >= min).
+    # 0 disables the gate; NaN angles never qualify (never zero-filled).
+    crossover_candle_angle_min: float = 0.0
+    crossover_candle_lookback_bars: int = 0
 
     # Pullback-to-EMA: price pulls back to EMA in established trend
     allow_pullback_entry: bool = False
@@ -273,6 +285,11 @@ class BacktestConfig:
     # Skip entries where price is more than N ATR away from the fast EMA.
     # 0 disables the distance check.
     pattern_free_max_extension_atr: float = 1.5
+
+    # Candle-body confluence for pattern-free entries: also require a
+    # decisive body in the trade direction (|candle_angle_atr_deg| >= min).
+    # 0 disables the gate; NaN angles never qualify (never zero-filled).
+    pattern_free_candle_angle_min: float = 0.0
 
     # Momentum-lead gate: require the fast EMA slope to lead the slow EMA
     # slope in the trade direction (fast >= slow for longs, fast <= slow for
@@ -678,18 +695,18 @@ class BacktestConfig:
     sweep_shared_cache_enabled: bool = True
     # live_backtest_workers: requested worker count for parallel preset
     #   execution. 1 (default) keeps scans serial.
-    live_backtest_workers: int = 10
+    live_backtest_workers: int = 1
     # parallel_preset_enabled: master opt-in for parallel preset execution
     #   (experimental; off by default). Env PARALLEL_PRESET_ENABLED.
     parallel_preset_enabled: bool = False
     # parallel_worker_max: hard ceiling on effective workers.
-    parallel_worker_max: int = 10
+    parallel_worker_max: int = 4
     # parallel_reserved_cpu_cores: logical CPUs reserved for the live feed /
     #   main process when admitting parallel workers.
-    parallel_reserved_cpu_cores: int = 4
+    parallel_reserved_cpu_cores: int = 2
     # parallel_reserved_ram_gb: RAM (GB) reserved for the live feed / main
     #   process when admitting parallel workers.
-    parallel_reserved_ram_gb: float = 24
+    parallel_reserved_ram_gb: float = 4.0
     # parallel_snapshot_cache_enabled: persistent worker-local snapshot cache
     #   keyed by snapshot revision.
     parallel_snapshot_cache_enabled: bool = True
@@ -1025,6 +1042,15 @@ class BacktestConfig:
     # cannot be resampled for the given range.
     tf_fallback_enabled: bool = False
 
+    # ---- TF Warm-Up REST Backfill ----
+    # When True, a TF whose frame cannot reach the strategy's warm-up minimum
+    # (e.g. 4h/1d on a short date range) gets a wider Dhan REST window fetched
+    # instead of a skip. Offline stubs (empty fetches) and failures leave the
+    # frame untouched so the TF takes its one-line warm-up skip.
+    tf_warmup_backfill_rest: bool = True
+    # Calendar days added before start_date for the backfill fetch window.
+    tf_warmup_backfill_days: int = 60
+
     # Status token used when a backtest is refused for insufficient bars.
     empty_df_result_status: str = "insufficient_data"
 
@@ -1173,6 +1199,23 @@ class BacktestConfig:
     # window. Catches seed-NaN propagation failures post-calculation.
     ema_nan_check_post: bool = True
 
+    # ---- Candle angle (ATR-normalized; batch/incremental parity) ----
+    # Master switch for the candle-angle quality columns + hard input gates.
+    candle_angle_enabled: bool = True
+    # Inclusive ATR floor: bars whose ATR is below this never produce an angle.
+    candle_angle_min_atr: float = 0.0
+    # Strict body floor: |body/ATR| must EXCEED this (doji excluded at 0).
+    candle_angle_min_body_atr: float = 0.0
+    # ATR volatility-outlier multiplier (> 0 enables; 0 disables).
+    candle_angle_atr_outlier_mult: float = 0.0
+    # Max share (%) of invalid (non-finite / <=0) ATR bars tolerated by the
+    # hard input gate (leading warm-up seed NaN included).
+    candle_angle_max_bad_atr_pct: float = 5.0
+    # Inclusive formation threshold in degrees for event logging.
+    candle_angle_min_deg: float = 15.0
+    log_candle_angle_events: bool = True
+    log_ema_crossovers: bool = True
+
     # ---- Indicator DAG (Declarative Dependencies) ----
     # When True, compute indicators using a dependency-ordered DAG instead of
     # the inline ordered computation. Slower but guarantees correctness.
@@ -1191,7 +1234,7 @@ class BacktestConfig:
     pattern_diagnostics_enabled: bool = True
     # New behavior flags (all off by default; legacy parity preserved).
     pattern_detector_v2_enabled: bool = False
-    signal_decision_engine_enabled: bool = True
+    signal_decision_engine_enabled: bool = False
     early_entries_enabled: bool = False
     pattern_quality_filters_enabled: bool = False
     raw_candidates_enabled: bool = False
@@ -1231,6 +1274,39 @@ class BacktestConfig:
             "PULLBACK", "EMA_CROSSOVER", "PATTERN_FREE",
         ]
     )
+
+    # ---- Corrective plan v2 flags (docs/Download change.md__.md §12) ----
+    # All default OFF: legacy read-only ranking/reporting behavior is the
+    # baseline; each flag releases one independent layer.
+    # P0: separate ranking / stability / eligibility / authorization + the
+    # entry-only circuit breakers (plan §3/§4).
+    decision_gate_v2: bool = False
+    # P0/P1: qualified timeframe separate from the research best TF (plan §5).
+    qualified_tf_v2: bool = False
+    # P1: append-only event ledger with immutable trade IDs (plan §8).
+    ledger_v2: bool = False
+    # P1: stability switching hysteresis + cooldown + challenger policy (§7).
+    stability_hysteresis_v2: bool = False
+    # P2: shared indicator cache instrumentation / promotion (plan §9).
+    shared_indicator_cache_v2: bool = False
+    # ---- Corrective plan v2 knobs (provisional, not validated thresholds) --
+    # Minimum closed trades in the rolling window for performance promotion;
+    # below this the timeframe/preset reports INSUFFICIENT (plan §5).
+    performance_min_closed_trades: int = 20
+    performance_min_profit_factor: float = 1.0
+    performance_min_expectancy: float = 0.0
+    performance_max_loss_streak: int = 5
+    # Paper-trading risk defaults (plan §4; configurable, not log-derived).
+    risk_per_trade_pct: float = 0.25          # % of allocated strategy capital
+    daily_loss_limit_pct: float = 1.0         # realized + worst-case open
+    breaker_max_consecutive_losses: int = 3
+    breaker_cooldown_minutes: int = 15
+    breaker_max_positions: int = 5
+    breaker_min_seconds_between_entries: float = 5.0
+    # Stability hysteresis (plan §7; test parameters).
+    hysteresis_promotion_improvement_pct: float = 10.0
+    hysteresis_min_scans_before_promotion: int = 3
+    hysteresis_cooldown_minutes: int = 15
 
     # ---- Section 18 runtime compatibility (LIVE / HISTORICAL / PAPER) ------
     section18_enabled: bool = False

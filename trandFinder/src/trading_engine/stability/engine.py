@@ -27,6 +27,25 @@ from trading_engine.storage.session import (
 
 _stability_log = logging.getLogger(__name__)
 
+
+def _env_int(name: str, default: int) -> int:
+    """Env-overridable stability constant (integer, >= 0).
+
+    Read once at module import; changing the variable requires a process
+    restart. Invalid values fall back to the default with a warning.
+    """
+    raw = str(os.getenv(name, "") or "").strip()
+    if not raw:
+        return int(default)
+    try:
+        return max(0, int(float(raw)))
+    except ValueError:
+        _stability_log.warning(
+            "[stability] invalid env %s=%r - using default %d",
+            name, raw, int(default),
+        )
+        return int(default)
+
 # =========================
 # LIVE STABILITY ENGINE CONFIG
 # =========================
@@ -50,22 +69,25 @@ _stability_log = logging.getLogger(__name__)
 # DAILY_MAX_LOSS_LIMIT = -20000       -> now -10000
 
 # -------------------------
-# 📊 TRADE COUNT THRESHOLDS
+# 📊 TRADE COUNT THRESHOLDS (env-overridable; relaxGate.md §4)
 # -------------------------
-STABILITY_MIN_TRADES_OBSERVE = 1       # intraday: observe after 1 closed trade
-STABILITY_MIN_TRADES_ACTIVATE = 1     # intraday: activate after 3 closed trades.
+# e.g. STABILITY_MIN_TRADES_FOR_METRICS=1 / STABILITY_MIN_TRADES_ACTIVATE=1
+# activates presets after a single closed trade; STABILITY_ROLLING_SHORT=3
+# lowers the window-minimum wait. Read once at import - restart to apply.
+STABILITY_MIN_TRADES_OBSERVE = _env_int("STABILITY_MIN_TRADES_OBSERVE", 1)   # intraday: observe after 1 closed trade
+STABILITY_MIN_TRADES_ACTIVATE = _env_int("STABILITY_MIN_TRADES_ACTIVATE", 1) # intraday: activate after 3 closed trades.
                                       # NOTE: coupled to STABILITY_MIN_TRADES_FOR_METRICS -
                                       # both are 3 today. Raising this above
                                       # STABILITY_MIN_TRADES_FOR_METRICS re-arms the
                                       # 'sample_under_activation_minimum' branch below.
-STABILITY_IDEAL_TRADES = 15           # intraday: 15 trades is a solid sample
+STABILITY_IDEAL_TRADES = _env_int("STABILITY_IDEAL_TRADES", 15)              # intraday: 15 trades is a solid sample
 
 # -------------------------
-# 🔄 ROLLING WINDOWS (SCALED FOR INTRADAY)
+# 🔄 ROLLING WINDOWS (SCALED FOR INTRADAY; env-overridable)
 # -------------------------
-ROLLING_SHORT = 3     # ~2/3 of short-term trades
-ROLLING_MEDIUM = 10   # medium-term view
-ROLLING_LONG = 15      # same-session structure
+ROLLING_SHORT = _env_int("STABILITY_ROLLING_SHORT", 3)     # ~2/3 of short-term trades
+ROLLING_MEDIUM = _env_int("STABILITY_ROLLING_MEDIUM", 10)  # medium-term view
+ROLLING_LONG = _env_int("STABILITY_ROLLING_LONG", 15)      # same-session structure
 
 # -------------------------
 # 💰 PROFIT FACTOR THRESHOLDS (MORE STRICT)
@@ -79,7 +101,7 @@ EXPECTANCY_ACTIVATE = 0.0  # require non-negative expectancy (was -1e6 for testi
 # -------------------------
 # ⚠️ RISK LIMITS (TIGHTER)
 # -------------------------
-MAX_ALLOWED_LOSS_STREAK = 5        # intraday must stop early
+MAX_ALLOWED_LOSS_STREAK = _env_int("STABILITY_MAX_ALLOWED_LOSS_STREAK", 5)        # intraday must stop early
 MAX_PROFIT_CONCENTRATION = 0.60    # avoid 1-2 big trades dominating
 MAX_DD_MULTIPLIER = 2.0            # lower risk tolerance
 
@@ -97,10 +119,23 @@ DAILY_MAX_LOSS_LIMIT = -20000   # intraday discipline (halve your current)
 # -------------------------
 # 🛡️ INSUFFICIENT DATA & WINDOW ADAPTABILITY
 # -------------------------
-STABILITY_MIN_TRADES_FOR_METRICS = 1      # minimum closed trades before any window metric calculation
+STABILITY_MIN_TRADES_FOR_METRICS = _env_int("STABILITY_MIN_TRADES_FOR_METRICS", 1)      # minimum closed trades before any window metric calculation
 STABILITY_WINDOW_ADAPT = True              # adapt window sizes to available trades
 STABILITY_NAN_SCORE_DEFAULT = 0.0          # fallback when score computation yields NaN
 STABILITY_INSUFFICIENT_DATA_STATUS = "OBSERVE"   # status assigned when trade count is insufficient
+
+# Verdict floors, decoupled from the (relaxed) computation thresholds above.
+# The intraday relaxation (STABILITY_MIN_TRADES_FOR_METRICS 3->1, ROLLING_SHORT
+# 5->3) speeds up metric *computation*, but the stability verdicts keep the
+# pre-relaxation floors so tiny samples are never judged:
+#   - below STABILITY_MIN_TRADES_INSUFFICIENT closes the sample is still
+#     insufficient -> OBSERVE/'insufficient_data';
+#   - below STABILITY_MIN_TRADES_SHORT_WINDOW closes the short rolling
+#     window is not full -> OBSERVE/'window_not_full' (pf_20/wr_20/
+#     expectancy_20 stay placeholder 0.0 at 3-4 closes instead of OFFing
+#     a profitable preset with 'pf20_below_1').
+STABILITY_MIN_TRADES_INSUFFICIENT = 3
+STABILITY_MIN_TRADES_SHORT_WINDOW = 5
 
 # =========================
 # PRESET SCORE (IMMUTABLE RESULT OBJECT)
@@ -390,7 +425,10 @@ class StabilityEngineMixin:
             }
 
         if STABILITY_WINDOW_ADAPT:
-            has_short = closed_trades >= ROLLING_SHORT
+            # Window adapt: the short window only counts as "full" at
+            # STABILITY_MIN_TRADES_SHORT_WINDOW closes (pre-relaxation floor),
+            # not at ROLLING_SHORT - see the verdict-floors comment above.
+            has_short = closed_trades >= STABILITY_MIN_TRADES_SHORT_WINDOW
             has_medium = closed_trades >= ROLLING_MEDIUM
             has_long = closed_trades >= ROLLING_LONG
         else:
@@ -422,7 +460,11 @@ class StabilityEngineMixin:
             "profit_concentration": self._profit_concentration(pnl_all),
             "total_closed_pnl": float(sum(pnl_all)),
             "_has_short": has_short, "_has_medium": has_medium, "_has_long": has_long,
-            "_insufficient_data": False,
+            # Metrics are being computed (trades >= STABILITY_MIN_TRADES_FOR_METRICS),
+            # but the stability verdicts keep the higher pre-relaxation floor:
+            # below STABILITY_MIN_TRADES_INSUFFICIENT closes the sample still
+            # reads as insufficient (OBSERVE/'insufficient_data').
+            "_insufficient_data": closed_trades < STABILITY_MIN_TRADES_INSUFFICIENT,
             "_win_count": int(sum(1 for x in pnl_all if x > 0)),
         }
 
@@ -440,7 +482,7 @@ class StabilityEngineMixin:
             total_pnl = float(m.get("total_closed_pnl", 0))
 
         # Negative realized PnL must turn a preset OFF even when the sample is
-        # still below STABILITY_MIN_TRADES_FOR_METRICS. Previously the
+        # still below STABILITY_MIN_TRADES_INSUFFICIENT. Previously the
         # "insufficient_data" early-return shadowed this check, so losing
         # presets stayed OBSERVE forever.
         if total_pnl <= 0 and trades >= STABILITY_MIN_TRADES_OBSERVE:
@@ -472,7 +514,7 @@ class StabilityEngineMixin:
                 return "WARNING", "open_position_in_profit_insufficient_closed"
             return STABILITY_INSUFFICIENT_DATA_STATUS, "insufficient_data"
 
-        # Unreachable while STABILITY_MIN_TRADES_FOR_METRICS >= 1: the
+        # Unreachable while STABILITY_MIN_TRADES_INSUFFICIENT >= 1: the
         # insufficient-data return above already swallows closed_trades == 0.
         if trades == 0:
             return STABILITY_INSUFFICIENT_DATA_STATUS, "zero_trades"
@@ -498,7 +540,8 @@ class StabilityEngineMixin:
             return "OBSERVE", "not_enough_trades"
 
         # STABILITY_WINDOW_ADAPT zeroes the rolling-window metrics until
-        # ROLLING_SHORT closes exist: at 3-4 closed trades pf_20/wr_20/
+        # STABILITY_MIN_TRADES_SHORT_WINDOW closes exist: at 3-4 closed
+        # trades pf_20/wr_20/
         # expectancy_20 are placeholder 0.0, not real ratios. Judging them
         # would OFF profitable presets (e.g. "+15 PnL -> OFF pf20_below_1"
         # with a 67% win rate). Risk signals computed from the full series
@@ -700,11 +743,36 @@ class StabilityEngineMixin:
             total_closed_pnl=round(float(metrics.get("total_closed_pnl", 0.0)), 2),
         )
 
-    def _apply_stability_engine_to_results(self, results, base_dir, live_mode=True):
+    def _apply_stability_engine_to_results(self, results, base_dir, live_mode=True,
+                                           config=None):
         state, state_path = self._load_stability_state(base_dir)
         out_rows = []
         _stability_log.debug("[stability] ranking %d preset(s) | live=%s | state_loaded=%d",
                              len(results), live_mode, len(state))
+
+        # Stability hysteresis v2 (plan §7, flag stability_hysteresis_v2):
+        # explicit switch-state machine + cooldown + promotion evidence,
+        # persisted as a per-day snapshot.  Off by default - the legacy
+        # statuses are reported unchanged.
+        _hysteresis = None
+        _hysteresis_states = {}
+        _hysteresis_path = ""
+        if config is not None and bool(getattr(config, "stability_hysteresis_v2", False)):
+            from trading_engine.stability.hysteresis import (
+                StabilityTransitionTracker,
+                load_transition_states,
+                save_transition_states,
+            )
+            _hysteresis = StabilityTransitionTracker(
+                promotion_improvement_pct=float(
+                    getattr(config, "hysteresis_promotion_improvement_pct", 10.0) or 10.0),
+                min_scans_before_promotion=int(
+                    getattr(config, "hysteresis_min_scans_before_promotion", 3) or 3),
+                cooldown_minutes=int(
+                    getattr(config, "hysteresis_cooldown_minutes", 15) or 15),
+            )
+            _hysteresis_path = os.path.join(base_dir, "stability_transitions.json")
+            _hysteresis_states = load_transition_states(_hysteresis_path)
 
         for r in results:
             preset_key = str(r.get("preset", ""))
@@ -755,6 +823,49 @@ class StabilityEngineMixin:
             raw_score = self._score_from_metrics(metrics)
             prev = state.get(preset_key, {})
             prev_score = float(prev.get("smoothed_score", raw_score))
+
+            _transition_fields = {}
+            if _hysteresis is not None:
+                from trading_engine.stability.hysteresis import (
+                    PresetTransitionState,
+                )
+                h_state = _hysteresis_states.get(preset_key)
+                if h_state is None:
+                    h_state = PresetTransitionState(preset=preset_key)
+                    _hysteresis_states[preset_key] = h_state
+                _clock_now = getattr(self, "_now", None)
+                scan_ts = (_clock_now() if _clock_now is not None
+                           else datetime.now())
+                _mapped = {
+                    "ACTIVE": "ACTIVE", "WARNING": "OBSERVE",
+                    "INSUFFICIENT_DATA": "INSUFFICIENT",
+                    "COOLDOWN": "COOLDOWN", "OFF": "OFF",
+                }.get(str(status).upper(), "INSUFFICIENT")
+                try:
+                    transition = _hysteresis.apply(
+                        h_state,
+                        status=_mapped,
+                        metrics={
+                            "closed_trades": metrics.get("closed_trades", 0),
+                            "pf_20": metrics.get("pf_20", 0.0),
+                            "profit_factor": metrics.get("pf_20", 0.0),
+                            "max_dd": metrics.get("max_dd", 0.0),
+                        },
+                        scan_ts=(
+                            scan_ts.isoformat()
+                            if hasattr(scan_ts, "isoformat") else str(scan_ts)
+                        ),
+                    )
+                    _transition_fields = {
+                        "transition_status": transition.new_status,
+                        "transition_reason": transition.reason,
+                        "transition_incumbent_kept": transition.incumbent_kept,
+                        "transition_eligible_scans": transition.eligible_scans,
+                    }
+                except ValueError:
+                    # Stale replay snapshot: keep reporting without the
+                    # transition columns (the leakage guard fired).
+                    _transition_fields = {}
 
             if live_mode:
                 smoothed_score = SCORE_SMOOTH_ALPHA * raw_score + (1.0 - SCORE_SMOOTH_ALPHA) * prev_score
@@ -808,11 +919,18 @@ class StabilityEngineMixin:
                 "avg_pnl": round(float(metrics.get("total_closed_pnl", 0.0)) / max(int(metrics.get("closed_trades", 0)), 1), 2),
                 "active_scans": active_scans,
                 "off_scans": off_scans,
+                **_transition_fields,
             })
             out_rows.append(row)
 
         if not out_rows:
             return pd.DataFrame()
+
+        if _hysteresis is not None:
+            from trading_engine.stability.hysteresis import (
+                save_transition_states,
+            )
+            save_transition_states(_hysteresis_path, _hysteresis_states)
 
         state_rows = []
         # Clock-aware timestamp: DATA_MODE=HISTORICAL reports the replayed

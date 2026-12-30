@@ -257,6 +257,10 @@ def test_preset10_signals_and_trades_match_recorded_session(
             "ohlc_valid", "bullish_pattern_valid", "bearish_pattern_valid",
             "orb_high_raw", "orb_low_raw", "orb_available",
             "orb_window_complete",
+            # ATR-normalized candle-angle quality columns (plan §6): additive
+            # diagnostics the recorded artifacts predate.
+            "candle_body_atr_ratio", "candle_angle_outlier",
+            "candle_angle_atr_deg",
         ], errors="ignore")
 
         # Recorded artifacts carry an extra pre-rename column.

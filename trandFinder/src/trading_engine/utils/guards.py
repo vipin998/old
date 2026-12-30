@@ -24,6 +24,156 @@ def _raw_value(config, key, default):
     return getattr(config, key, default)
 
 
+def parse_trail_after(raw, default=0.0) -> float:
+    """Parse a trailing-stop activation threshold at the configuration boundary.
+
+    Accepted: ``None``/missing/blank string (returns ``default``), numeric
+    strings (``"2.0"``), ints and floats (``0`` is valid). Rejected: booleans,
+    non-numeric strings, NaN and +/-infinity, negative values. The repo's
+    existing convention treats these fields as fractional returns (``0.5`` is
+    logged as ``50%``), so values are preserved as-is and no arbitrary upper
+    bound is imposed until the unit convention is verified.
+    """
+    if raw is None:
+        value = float(default)
+    elif isinstance(raw, str) and raw.strip() == "":
+        value = float(default)
+    elif isinstance(raw, bool):
+        raise ValueError("trail_after must be numeric (got bool)")
+    else:
+        try:
+            value = float(raw.strip()) if isinstance(raw, str) else float(raw)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Invalid trail_after: {raw!r}") from exc
+    if not math.isfinite(value):
+        raise ValueError(f"trail_after must be finite (got {raw!r})")
+    if value < 0:
+        raise ValueError(f"trail_after must be nonnegative (got {raw!r})")
+    return value
+
+
+def parse_trailing_pct(raw, field="trail_distance_pct", default=0.0,
+                       *, allow_zero=True, allow_none=True) -> float:
+    """Parse a trailing-distance / trigger percentage at the config boundary."""
+    if raw is None or (isinstance(raw, str) and raw.strip() == ""):
+        if allow_none:
+            value = float(default)
+        else:
+            raise ValueError(f"{field} must be numeric (got {raw!r})")
+    elif isinstance(raw, bool):
+        raise ValueError(f"{field} must be numeric (got bool)")
+    else:
+        try:
+            value = float(raw.strip()) if isinstance(raw, str) else float(raw)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Invalid {field}: {raw!r}") from exc
+    if not math.isfinite(value):
+        raise ValueError(f"{field} must be finite (got {raw!r})")
+    if value < 0 or (not allow_zero and value == 0):
+        raise ValueError(f"{field} must be positive (got {raw!r})")
+    return value
+
+
+def _parse_trailing_enabled(raw, field: str) -> bool:
+    if raw is None:
+        return False
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, (int, float)) and raw in (0, 1):
+        return bool(raw)
+    if isinstance(raw, str):
+        text = raw.strip().lower()
+        if text in ("true", "1", "yes", "y", "on"):
+            return True
+        if text in ("false", "0", "no", "n", "off", ""):
+            return False
+    raise ValueError(f"{field} must be a boolean (got {raw!r})")
+
+
+def normalize_trailing_config(config):
+    """Return a config whose trailing/breakeven dicts are typed and validated.
+
+    Raises ``ValueError`` for malformed values so callers can classify the
+    preset as ``CONFIG_INVALID`` before submitting work to a worker.
+    """
+    from dataclasses import replace
+
+    changes = {}
+    for field_name, defaults in (
+        ("trailing_target", (0.5, 0.3)),
+        ("trailing_stop", (0.5, 0.3)),
+    ):
+        raw = getattr(config, field_name, {}) or {}
+        if not isinstance(raw, dict):
+            raise ValueError(f"{field_name} must be a mapping (got {type(raw).__name__})")
+        if not raw:
+            continue
+        normalized = dict(raw)
+        normalized["enabled"] = _parse_trailing_enabled(
+            raw.get("enabled", False), f"{field_name}.enabled"
+        )
+        normalized["trail_after_profit_pct"] = parse_trail_after(
+            raw.get("trail_after_profit_pct", defaults[0]),
+            default=defaults[0],
+        )
+        normalized["trail_distance_pct"] = parse_trailing_pct(
+            raw.get("trail_distance_pct", defaults[1]),
+            field=f"{field_name}.trail_distance_pct",
+            default=defaults[1],
+        )
+        changes[field_name] = normalized
+
+    be_raw = getattr(config, "breakeven_stop", {}) or {}
+    if not isinstance(be_raw, dict):
+        raise ValueError("breakeven_stop must be a mapping")
+    if be_raw:
+        be = dict(be_raw)
+        be["enabled"] = _parse_trailing_enabled(
+            be_raw.get("enabled", False), "breakeven_stop.enabled"
+        )
+        be["breakeven_trigger_pct"] = parse_trailing_pct(
+            be_raw.get("breakeven_trigger_pct", 0.5),
+            field="breakeven_stop.breakeven_trigger_pct",
+            default=0.5,
+        )
+        be["breakeven_buffer_pct"] = parse_trailing_pct(
+            be_raw.get("breakeven_buffer_pct", 0.1),
+            field="breakeven_stop.breakeven_buffer_pct",
+            default=0.1,
+        )
+        changes["breakeven_stop"] = be
+
+    if not changes:
+        return config
+    return replace(config, **changes)
+
+
+def validate_trailing_config(config) -> list:
+    """Validate trailing/breakeven settings; return list of error strings."""
+    errors = []
+    try:
+        normalized = normalize_trailing_config(config)
+    except ValueError as exc:
+        return [str(exc)]
+
+    for field_name in ("trailing_target", "trailing_stop"):
+        raw = getattr(normalized, field_name, {}) or {}
+        if raw.get("enabled", False):
+            dist = raw.get("trail_distance_pct", 0.0)
+            if dist <= 0:
+                errors.append(
+                    f"{field_name}.trail_distance_pct must be positive when enabled"
+                )
+    be = getattr(normalized, "breakeven_stop", {}) or {}
+    if be.get("enabled", False):
+        trig = be.get("breakeven_trigger_pct", 0.5)
+        if trig <= 0 or trig > 1:
+            errors.append(
+                "breakeven_stop.breakeven_trigger_pct must be in (0, 1]"
+            )
+    return errors
+
+
 def get_nonnegative_float(config, key, default):
     """Typed config getter: finite float >= 0 (0 is a valid, explicit value)."""
     raw = _raw_value(config, key, default)
@@ -373,7 +523,7 @@ def validate_signals_dataframe(df, timeout=None):
             print(prefix + f"  - {issue}")
 
 
-def identify_forming_bars(df, interval_minutes, config=None):
+def identify_forming_bars(df, interval_minutes, config=None, now=None):
     """Mark bars that are still forming (incomplete) with is_forming=True.
 
     In live mode, the last bar(s) of today may be incomplete. Signals should
@@ -383,6 +533,11 @@ def identify_forming_bars(df, interval_minutes, config=None):
         df: DataFrame with a 'datetime' column.
         interval_minutes: Bar interval in minutes (1 for 1min, 5 for 5min, etc.)
         config: BacktestConfig (optional). Checks live_only_closed_bars.
+        now: Optional tz-aware replay session time. When provided it replaces
+            the wall clock for BOTH the forming comparison and the same-day
+            check, so historical replays compare replayed bars against the
+            replayed session (never the real wall clock, whose date never
+            matches the replayed session).
 
     Returns:
         DataFrame with 'is_forming' column added (True if bar incomplete).
@@ -401,14 +556,23 @@ def identify_forming_bars(df, interval_minutes, config=None):
         return df
 
     from .timezone import IST, ist_now, SESSION_END_HOUR, SESSION_END_MINUTE
-    now_ist = ist_now()
-    now = pd.Timestamp(now_ist)
+    if now is not None:
+        now_ts = pd.Timestamp(now)
+        if now_ts.tzinfo is None:
+            now_ts = now_ts.tz_localize(IST)
+        else:
+            now_ts = now_ts.tz_convert(IST)
+        today = now_ts.date()
+    else:
+        now_ist = ist_now()
+        now_ts = pd.Timestamp(now_ist)
+        today = now_ist.date()
     eod_early = int(getattr(config, "live_eod_early_resolve_seconds", 5) if config is not None else 5)
 
     if eod_early > 0:
-        market_close = now.replace(hour=SESSION_END_HOUR, minute=SESSION_END_MINUTE,
-                                    second=0, microsecond=0)
-        seconds_to_close = (market_close - now).total_seconds()
+        market_close = now_ts.replace(hour=SESSION_END_HOUR, minute=SESSION_END_MINUTE,
+                                      second=0, microsecond=0)
+        seconds_to_close = (market_close - now_ts).total_seconds()
         if seconds_to_close <= eod_early:
             return df
 
@@ -436,9 +600,8 @@ def identify_forming_bars(df, interval_minutes, config=None):
         bar_starts = bar_starts.dt.tz_localize(IST)
         bar_ends = bar_ends.dt.tz_localize(IST)
 
-    forming = (bar_starts <= now) & (now < bar_ends)
+    forming = (bar_starts <= now_ts) & (now_ts < bar_ends)
 
-    today = now_ist.date()
     bar_dates = pd.to_datetime(df["datetime"])
     if tz_aware:
         is_today = bar_dates.dt.tz_convert(IST).dt.date == today

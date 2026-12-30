@@ -8,8 +8,152 @@ sessions be treated".
 from __future__ import annotations
 
 import logging
+import math
+from dataclasses import dataclass
+from typing import Any, Optional
 
 _log = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class WarmupResult:
+    ok: bool
+    available: int
+    required: int
+    reason: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class WarmupRequirements:
+    fast_period: int
+    slow_period: int
+    atr_period: int
+    multiplier: float
+    base_bars: int
+    crossover_bars: int
+    slope_bars: int
+    adx_bars: int
+    htf_bars: int
+    pattern_bars: int
+    required_bars: int
+
+
+def _bar_is_completed_and_valid(bar: Any, now=None) -> bool:
+    """Generic single-bar validity check (candle objects or mappings)."""
+    if isinstance(bar, dict):
+        get = bar.get
+    else:
+        def get(name, default=None):
+            return getattr(bar, name, default)
+
+    if get("is_forming", False):
+        return False
+    for flag in ("is_closed", "closed"):
+        val = get(flag, None)
+        if val is not None and not bool(val):
+            return False
+    for flag in ("is_valid", "valid"):
+        val = get(flag, None)
+        if val is not None and not bool(val):
+            return False
+    if get("is_gap", False):
+        return False
+    ohlc = [get(k, None) for k in ("open", "high", "low", "close")]
+    if any(v is not None for v in ohlc):
+        for v in ohlc:
+            if v is None:
+                return False
+            try:
+                fv = float(v)
+            except (TypeError, ValueError):
+                return False
+            if not math.isfinite(fv):
+                return False
+        high, low = float(ohlc[1]), float(ohlc[2])
+        if high < low:
+            return False
+    if now is not None:
+        ts = get("datetime", None)
+        if ts is not None and hasattr(ts, "to_pydatetime"):
+            try:
+                if ts > now:
+                    return False
+            except Exception:
+                pass
+    return True
+
+
+def check_warmup(bars, required: int, *, now=None,
+                 timeframe=None) -> WarmupResult:
+    """Count valid, completed bars available as of the replay cursor.
+
+    Counts only rows with finite OHLC (excluding NaN/gapped/forming rows) and,
+    when ``now`` is provided, only bars whose close is at/before ``now`` so no
+    future candles leak into the warmup decision. ``timeframe`` (e.g. "15min")
+    sets the bar-interval formula used for the replay-cursor boundary.
+    """
+    if required <= 0:
+        raise ValueError("required must be positive")
+    if bars is None:
+        return WarmupResult(False, 0, int(required), "INSUFFICIENT_DATA")
+
+    # DataFrame path (optimizer frames)
+    if hasattr(bars, "columns") and hasattr(bars, "empty"):
+        import pandas as pd
+
+        df = bars
+        if getattr(df, "empty", True):
+            return WarmupResult(False, 0, int(required), "INSUFFICIENT_DATA")
+        mask = pd.Series(True, index=df.index)
+
+        if "is_forming" in df.columns:
+            mask &= ~df["is_forming"].fillna(False).astype(bool)
+        if "is_valid" in df.columns:
+            mask &= df["is_valid"].fillna(True).astype(bool)
+        if "is_gap" in df.columns:
+            mask &= ~df["is_gap"].fillna(False).astype(bool)
+        # A bar is only valid when its OHLC values are finite and high >= low.
+        ohlc = {}
+        for col in ("open", "high", "low", "close"):
+            if col in df.columns:
+                numeric = pd.to_numeric(df[col], errors="coerce")
+                ohlc[col] = numeric
+                finite = numeric.map(
+                    lambda v: bool(pd.notna(v) and math.isfinite(float(v)))
+                )
+                mask &= finite
+        if "high" in ohlc and "low" in ohlc:
+            mask &= ohlc["high"] >= ohlc["low"]
+
+        if "datetime" in df.columns:
+            dt = pd.to_datetime(df["datetime"], errors="coerce")
+            mask &= dt.notna()
+            if now is not None:
+                now_ts = pd.Timestamp(now)
+                if dt.dt.tz is None and now_ts.tzinfo is not None:
+                    dt = dt.dt.tz_localize(now_ts.tzinfo)
+                elif dt.dt.tz is not None and now_ts.tzinfo is None:
+                    dt = dt.dt.tz_convert(dt.dt.tz).dt.tz_localize(None)
+                # Bars are complete only once their closing minute has ended.
+                # Higher-TF frames are resampled label="right" (bucket end),
+                # 1min bars are labelled by bucket start; both close at
+                # label + 1 minute (matches identify_forming_bars).
+                mask &= (dt + pd.Timedelta(minutes=1)) <= now_ts
+
+        count = int(mask.sum())
+        ok = count >= int(required)
+        return WarmupResult(ok, count, int(required), None if ok else "INSUFFICIENT_DATA")
+
+    # Generic iterable of candle objects/mappings
+    count = 0
+    try:
+        for bar in bars:
+            if _bar_is_completed_and_valid(bar, now=now):
+                count += 1
+    except TypeError:
+        count = 0
+    ok = count >= int(required)
+    return WarmupResult(ok, count, int(required), None if ok else "INSUFFICIENT_DATA")
 
 
 class WarmupPlanner:
@@ -74,6 +218,109 @@ class WarmupPlanner:
         return _period
 
     @staticmethod
+    def compute_warmup_requirements(config) -> WarmupRequirements:
+        """Centralized warmup requirements for a config/timeframe.
+
+        base = max(ema_fast, ema_slow, atr_period) * warmup_multiplier (the
+        documented NAN-GUARD floor, e.g. 15 * 2 = 30), then every dependent
+        lookback is folded in via max(): crossover confirmation, slope /
+        acceleration window, ADX smoothing when regime detection is active,
+        HTF context lag, and pattern/breakout windows.
+        """
+        fast = max(1, int(getattr(config, "ema_fast_period", 9) or 9))
+        slow = max(1, int(getattr(config, "ema_slow_period", 15) or 15))
+        atr_period = WarmupPlanner.resolve_atr_period(config)
+        # Central base multiplier: the documented warmup_multiplier, but
+        # never weaker than the strategy's NAN-GUARD multiplier (both are 2
+        # by default) so preflight can never pass a frame generate_signals
+        # will reject.
+        mults = []
+        for attr in ("warmup_multiplier", "nan_guard_min_warmup_mult"):
+            try:
+                value = float(getattr(config, attr, 2) or 2)
+            except (TypeError, ValueError):
+                value = 2.0
+            if math.isfinite(value) and value > 0:
+                mults.append(value)
+        multiplier = max(mults) if mults else 2.0
+        base = int(math.ceil(max(fast, slow, atr_period) * multiplier))
+
+        crossover = slow + 1
+        try:
+            candle_lb = int(getattr(config, "crossover_candle_lookback_bars", 0) or 0)
+        except (TypeError, ValueError):
+            candle_lb = 0
+        crossover += max(0, candle_lb)
+
+        try:
+            min_trend = int(getattr(config, "min_trend_bars", 1) or 1)
+            slope_accel = int(getattr(config, "slope_acceleration_lookback", 0) or 0)
+            breakout_lb = int(getattr(config, "breakout_lookback_bars", 0) or 0)
+            fractal_lb = int(getattr(config, "breakout_fractal_lookback", 0) or 0)
+            pullback_lb = int(getattr(config, "pullback_min_trend_bars", 0) or 0)
+            swing_lb = int(getattr(config, "swing_lookback", 0) or 0)
+            big_body_lb = int(getattr(config, "big_body_lookback", 0) or 0)
+        except (TypeError, ValueError):
+            min_trend, slope_accel, breakout_lb, fractal_lb = 1, 0, 0, 0
+            pullback_lb, swing_lb, big_body_lb = 0, 0, 0
+        slope_bars = max(1, min_trend + max(0, slope_accel) + 1, pullback_lb + 1)
+
+        adx_bars = 0
+        if bool(getattr(config, "regime_detection_enabled", False)) or bool(
+            getattr(config, "pattern_quality_filters_enabled", False)
+        ):
+            try:
+                adx_period = max(
+                    int(getattr(config, "regime_adx_period", 14) or 14),
+                    int(getattr(config, "regime_exec_adx_period", 14) or 14),
+                )
+                adx_mult = float(getattr(config, "warmup_adx_mult", 5.0) or 5.0)
+                adx_bars = max(adx_period + 2, int(round(adx_period * adx_mult)))
+            except (TypeError, ValueError):
+                adx_bars = 0
+
+        htf_bars = 0
+        if bool(getattr(config, "require_htf_alignment", False)):
+            try:
+                htf_bars = max(1, int(getattr(config, "htf_lag_bars", 1) or 1))
+            except (TypeError, ValueError):
+                htf_bars = 1
+            try:
+                htf_bars += max(1, int(getattr(config, "mtf_strength_lookback_bars", 1) or 1))
+            except (TypeError, ValueError):
+                pass
+
+        pattern_bars = max(
+            1,
+            breakout_lb + max(0, fractal_lb) + 1,
+            swing_lb + 1,
+            big_body_lb + 1,
+        )
+
+        required = max(
+            base, crossover, slope_bars, adx_bars, htf_bars, pattern_bars, 1
+        )
+        _log.debug(
+            "[warmup] requirements | fast=%d slow=%d atr=%d x%.2f base=%d "
+            "crossover=%d slope=%d adx=%d htf=%d pattern=%d -> %d",
+            fast, slow, atr_period, multiplier, base, crossover, slope_bars,
+            adx_bars, htf_bars, pattern_bars, required,
+        )
+        return WarmupRequirements(
+            fast_period=fast,
+            slow_period=slow,
+            atr_period=atr_period,
+            multiplier=multiplier,
+            base_bars=base,
+            crossover_bars=crossover,
+            slope_bars=slope_bars,
+            adx_bars=adx_bars,
+            htf_bars=htf_bars,
+            pattern_bars=pattern_bars,
+            required_bars=required,
+        )
+
+    @staticmethod
     def min_bars_required(config) -> int:
         """Minimum bar count the strategy needs to generate signals.
 
@@ -81,14 +328,20 @@ class WarmupPlanner:
         optimizer's TF-suitability preflight uses it to skip timeframes the
         available range can only half-warm.
         """
-        fast = int(getattr(config, "ema_fast_period", 9) or 9)
-        slow = int(getattr(config, "ema_slow_period", 15) or 15)
-        atr_period = WarmupPlanner.resolve_atr_period(config)
-        warmup_mult = int(getattr(config, "nan_guard_min_warmup_mult", 2) or 2)
-        _required = max(fast, slow, atr_period) * warmup_mult
-        _log.debug("[warmup] min_bars_required=%d (fast=%d slow=%d atr=%d x%d)",
-                   _required, fast, slow, atr_period, warmup_mult)
-        return _required
+        req = WarmupPlanner.compute_warmup_requirements(config)
+        _log.debug(
+            "[warmup] min_bars_required=%d (fast=%d slow=%d atr=%d x%.1f)",
+            req.required_bars, req.fast_period, req.slow_period,
+            req.atr_period, req.multiplier,
+        )
+        return req.required_bars
+
+    @staticmethod
+    def check_warmup(bars, config, *, now=None) -> WarmupResult:
+        """Check a frame against the centralized requirements for config."""
+        required = WarmupPlanner.min_bars_required(config)
+        timeframe = getattr(config, "timeframe", None)
+        return check_warmup(bars, required, now=now, timeframe=timeframe)
 
     @staticmethod
     def apply_partial_session_handling(df, config):

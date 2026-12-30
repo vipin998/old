@@ -16,7 +16,12 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 import pandas as pd
 
-from trading_engine.models import TimeFrame
+from trading_engine.models import TaskStatus, TimeFrame
+from trading_engine.models.task_status import (
+    is_rankable_status,
+    summarize_summary_statuses,
+)
+from ..strategies.warmup_planner import check_warmup
 from .backtester import BacktestService, _timeframe_minutes, _tf_min_bars
 from ..utils.columns import strip_component_prefixes
 from ..utils.timezone import IST
@@ -34,6 +39,11 @@ from ..storage.session import write_csv_with_metadata
 from .optimizer_tf import OptimizerTfMixin, _canonical_ist_datetime
 
 _optimizer_log = logging.getLogger(__name__)
+
+# Warm-up REST backfill cache: keyed by (symbol, start_date, end_date, tf_name)
+# so every optimizer instance created during one scan reuses the same fetched
+# wider window instead of re-hitting the REST API.
+_EXT_FRAME_CACHE: Dict[tuple, pd.DataFrame] = {}
 
 
 class TimeframeOptimizer(OptimizerTfMixin):
@@ -55,6 +65,148 @@ class TimeframeOptimizer(OptimizerTfMixin):
               .dropna()
               .reset_index()
         )
+
+    # ------------------------------------------------------------------
+    # Warm-up REST backfill (tf_warmup_backfill_rest)
+    # ------------------------------------------------------------------
+    def _strategy_warmup_floor(self, config) -> int:
+        """The strategy's hard warm-up minimum for this timeframe.
+
+        Mirrors the NAN-GUARD threshold in ``generate_signals``
+        (``WarmupPlanner.min_bars_required``): a frame below it cannot seed
+        its indicators and must take the one-line warm-up skip.
+        """
+        try:
+            strategy = self.strategy_factory.create(
+                getattr(config, "strategy_type", None))
+            return max(0, int(strategy.min_bars_required(config)))
+        except Exception as exc:
+            _optimizer_log.debug("[backfill] warmup floor unavailable: %s", exc)
+            return 0
+
+    def _backfill_fetch_window(self, config):
+        """(start, end) ISO window for the backfill REST fetch.
+
+        The configured range widened backwards by ``tf_warmup_backfill_days``
+        calendar days so a short range can reach the warm-up minimum.
+        """
+        try:
+            start = pd.Timestamp(config.start_date)
+            days = max(1, int(getattr(config, "tf_warmup_backfill_days", 60) or 60))
+            start = (start - pd.Timedelta(days=days)).strftime("%Y-%m-%d")
+        except Exception:
+            start = str(config.start_date)
+        return start, str(config.end_date)
+
+    def _fetch_rest_wide_frame(self, hist, tf_name, config):
+        """Fetch a wider REST window for a deficient higher TF.
+
+        4h extends from 60-min intraday bars (resampled); 1h uses 60-min
+        bars directly; 1d uses the daily endpoint; intraday TFs fetch their
+        native interval. Offline stubs (empty frames) come back as-is.
+        """
+        start, end = self._backfill_fetch_window(config)
+        if tf_name == "1d":
+            return hist.fetch_daily(start, end, config=config)
+        if tf_name in ("4h", "1h"):
+            base = hist.fetch_intraday(start, end, 60, config=config)
+            if base is None or getattr(base, "empty", False):
+                return base
+            if tf_name == "1h":
+                return base
+            return self._resample(base, "4h")
+        if tf_name.endswith("min"):
+            mins = int(tf_name.replace("min", ""))
+            return hist.fetch_intraday(start, end, mins, config=config)
+        _optimizer_log.debug("[backfill] %s: no REST fetch mapping", tf_name)
+        return pd.DataFrame()
+
+    def _merge_extended_frame(self, frame, extended):
+        """Union of the existing frame and the fetched wider window."""
+        cols = [c for c in
+                ("datetime", "open", "high", "low", "close", "volume")
+                if c in frame.columns and c in extended.columns]
+        if "datetime" not in cols:
+            return extended
+        try:
+            merged = pd.concat([extended[cols], frame[cols]],
+                               ignore_index=True)
+            merged = merged.drop_duplicates(subset=["datetime"], keep="first")
+            merged = merged.sort_values("datetime").reset_index(drop=True)
+            return merged
+        except Exception:
+            return extended
+
+    def _extend_deficient_tf_frames(self, frames, timeframes, config):
+        """Warm-up REST backfill: extend higher-TF frames below the warm-up
+        minimum from a wider Dhan REST window (tf_warmup_backfill_rest).
+
+        Mutates ``frames`` in place. Offline stubs (empty fetches) and
+        failures leave the frame untouched so the TF takes its one-line
+        warm-up skip. Extended frames are cached in ``_EXT_FRAME_CACHE`` by
+        (symbol, start, end, tf) so every optimizer instance in a scan
+        reuses the same fetched window.
+        """
+        if not bool(getattr(config, "tf_warmup_backfill_rest", True)):
+            _optimizer_log.debug(
+                "[backfill] disabled via tf_warmup_backfill_rest")
+            return frames
+        hist = None
+        repo = getattr(self, "repository", None)
+        if repo is not None:
+            hist = getattr(repo, "_historical", None)
+        if hist is None:
+            return frames
+        for tf in timeframes:
+            tf_name = tf.value if hasattr(tf, "value") else str(tf)
+            frame = frames.get(tf_name)
+            if frame is None or getattr(frame, "empty", False):
+                continue
+            floor = self._strategy_warmup_floor(replace(config, timeframe=tf))
+            if floor <= 0:
+                continue
+            # Count valid, completed bars (NaN/gapped/forming rows excluded),
+            # not raw row count: a frame with junk rows still needs backfill.
+            if check_warmup(frame, floor).ok:
+                continue
+            key = (str(getattr(config, "symbol", "")),
+                   str(config.start_date), str(config.end_date), tf_name)
+            cached = _EXT_FRAME_CACHE.get(key)
+            if cached is not None:
+                _optimizer_log.debug(
+                    "[backfill] %s: cached extended frame (%d bars)",
+                    tf_name, len(cached),
+                )
+                frames[tf_name] = cached
+                continue
+            try:
+                extended = self._fetch_rest_wide_frame(hist, tf_name, config)
+            except Exception as exc:
+                _optimizer_log.debug(
+                    "[backfill] %s: fetch failed (%s) - frame untouched",
+                    tf_name, exc,
+                )
+                continue
+            if extended is None or extended.empty:
+                _optimizer_log.debug(
+                    "[backfill] %s: empty REST fetch - frame untouched",
+                    tf_name,
+                )
+                continue
+            merged = self._merge_extended_frame(frame, extended)
+            if merged is None or len(merged) <= len(frame):
+                _optimizer_log.debug(
+                    "[backfill] %s: fetch did not extend the frame (%d bars)",
+                    tf_name, 0 if merged is None else len(merged),
+                )
+                continue
+            _EXT_FRAME_CACHE[key] = merged
+            frames[tf_name] = merged
+            _optimizer_log.info(
+                "[backfill] %s: extended %d -> %d bars via REST",
+                tf_name, len(frame), len(merged),
+            )
+        return frames
 
     def optimize(self, config, export_dir: Optional[str]=None, export_signals: bool=True, export_trades: bool=True, *, snapshot=None, feature_cache=None, perf=None, export_mode: Optional[str]=None) -> Tuple[pd.DataFrame, pd.DataFrame, Dict[str, pd.DataFrame]]:
         reset_state_for_run(config)
@@ -124,14 +276,48 @@ class TimeframeOptimizer(OptimizerTfMixin):
         summary_df = pd.DataFrame(rows)
         if not summary_df.empty:
             min_trades = getattr(config, "min_trades_for_ranking", 5)
-            if mode == "signals":
-                summary_df["rankable"] = summary_df["total_signals"].fillna(0) >= min_trades
-                summary_df = summary_df.sort_values(["rankable", "total_signals"], ascending=[False, False]).reset_index(drop=True)
+            if "status" in summary_df.columns:
+                task_ok = summary_df["status"].map(
+                    lambda v: pd.notna(v) and is_rankable_status(v)
+                ).astype(bool)
             else:
-                summary_df["rankable"] = summary_df["total_trades"].fillna(0) >= min_trades
-                summary_df["_neg_pnl"] = summary_df["total_pnl"].apply(lambda x: x < 0 if pd.notna(x) else True)
-                summary_df = summary_df.sort_values(["rankable", "_neg_pnl", "win_rate_pct", "total_pnl"], ascending=[False, True, False, False]).reset_index(drop=True)
+                task_ok = pd.Series(True, index=summary_df.index)
+            if mode == "signals":
+                summary_df["rankable"] = (
+                    task_ok
+                    & (summary_df["total_signals"].fillna(0) >= min_trades)
+                )
+                summary_df = summary_df.sort_values(
+                    ["rankable", "total_signals"],
+                    ascending=[False, False],
+                ).reset_index(drop=True)
+            else:
+                summary_df["rankable"] = (
+                    task_ok
+                    & (summary_df["total_trades"].fillna(0) >= min_trades)
+                )
+                summary_df["_neg_pnl"] = summary_df["total_pnl"].apply(
+                    lambda x: x < 0 if pd.notna(x) else True
+                )
+                summary_df = summary_df.sort_values(
+                    ["rankable", "_neg_pnl", "win_rate_pct", "total_pnl"],
+                    ascending=[False, True, False, False],
+                ).reset_index(drop=True)
                 summary_df = summary_df.drop(columns=["_neg_pnl"])
+
+        # Machine-readable sweep outcome: failed/insufficient timeframes are
+        # never rankable, and an all-failed sweep is NO_VALID_TIMEFRAME.
+        _outcome = summarize_summary_statuses(summary_df)
+        summary_df.attrs["sweep_status"] = _outcome["status"]
+        summary_df.attrs["failed_timeframes"] = list(
+            _outcome["failed_timeframes"]
+        )
+        summary_df.attrs["ok_timeframes"] = list(_outcome["ok_timeframes"])
+        summary_df.attrs["insufficient_timeframes"] = list(
+            _outcome["insufficient_timeframes"]
+        )
+        summary_df.attrs["task_outcome"] = _outcome
+        self.last_sweep_outcome = _outcome
 
         if mode == "signals" or not all_trades_frames:
             top10 = pd.DataFrame()
@@ -153,10 +339,24 @@ class TimeframeOptimizer(OptimizerTfMixin):
             _optimizer_log.debug("[optimizer] best: empty summary -> None")
             return None
 
-        # Exclude timeframes that were skipped by _preset_ok_for_tf (tight-TP filter)
-        usable = summary_df[~summary_df["error"].astype(str).str.contains("skipped", na=False)]
+        # Exclude failed/insufficient tasks and skipped timeframes from
+        # ranking. Failed rows must never masquerade as zero-trade results;
+        # when nothing is usable the answer is None (NO_VALID_TIMEFRAME),
+        # never an arbitrary failed row.
+        usable = summary_df
+        if "error" in usable.columns:
+            usable = usable[
+                ~usable["error"].astype(str).str.contains("skipped", na=False)
+            ]
+        if "status" in usable.columns:
+            usable = usable[
+                usable["status"].map(
+                    lambda v: pd.notna(v) and is_rankable_status(v)
+                ).astype(bool)
+            ]
         if usable.empty:
-            usable = summary_df
+            _optimizer_log.debug("[optimizer] best: no successful timeframe -> None")
+            return None
 
         # If high-winrate mode is enabled, try to pick a timeframe meeting target win rate first.
         if getattr(config, "high_winrate_mode", False):
@@ -172,8 +372,13 @@ class TimeframeOptimizer(OptimizerTfMixin):
                     )
                     return best_row
 
-        rankable = usable[usable.get("rankable", False) == True]  # noqa: E712 (legacy verbatim)
+        if "rankable" in usable.columns:
+            rankable = usable[usable["rankable"] == True]  # noqa: E712
+        else:
+            rankable = usable
         if rankable.empty:
+            # Successful rows exist but below the evidence threshold: keep
+            # choosing among successful rows (legacy behaviour), never failed.
             rankable = usable
         if rankable.empty:
             _optimizer_log.debug("[optimizer] best: no rankable rows -> None")

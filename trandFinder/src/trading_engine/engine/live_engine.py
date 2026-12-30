@@ -46,6 +46,7 @@ from .output_reporting import OutputReportingMixin
 from .preset_helpers import PresetHelpersMixin
 from .preset_sweep import STABLE_WINNER_MIN_FIRSTS, PresetSweepMixin
 from .single_run import SingleRunMixin
+from .sweep_decision_v2 import SweepDecisionV2Mixin
 from .sweep_finalize import SweepFinalizeMixin
 from .today_filter import TodayFilterMixin
 from .winner_selection import WinnerSelectionMixin
@@ -75,6 +76,7 @@ class Application(
     PresetSweepMixin,
     PresetHelpersMixin,
     SweepFinalizeMixin,
+    SweepDecisionV2Mixin,
     LiveFeedRunnerMixin,
     LiveFeedIterationMixin,
     LiveFeedHelpersMixin,

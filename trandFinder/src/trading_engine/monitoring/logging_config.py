@@ -189,6 +189,14 @@ class LoggingConfig:
     redaction_enabled: bool = True
     redaction_patterns: Tuple[str, ...] = ()
     reload_interval_sec: float = 2.0
+    # Reliable audit sink (execution/audit events, ERROR, CRITICAL):
+    # synchronous, fsynced, independent of the best-effort queue.
+    audit_path: Optional[str] = None
+    # Repeated-identical-warning dedup: first emitted, duplicates counted,
+    # periodic summary, final count on shutdown. 0 disables.
+    warn_dedup_interval_sec: float = 30.0
+    # Bounded blocking wait for CRITICAL records when the queue is full.
+    critical_enqueue_timeout_sec: float = 0.5
 
 
 def _default_outputs() -> Tuple[OutputSpec, ...]:
@@ -396,6 +404,40 @@ def parse_logging_config(data) -> LoggingConfig:
             ) from exc
         patterns.append(pattern)
 
+    # Reliable audit sink: enabled when a path is configured.
+    audit_raw = root.get("audit") or {}
+    if not isinstance(audit_raw, dict):
+        raise LoggingConfigError("logging.audit must be a mapping")
+    audit_path = audit_raw.get("path")
+    if audit_path is not None:
+        audit_path = str(audit_path).strip()
+        if not audit_path:
+            raise LoggingConfigError("logging.audit.path must not be empty")
+
+    dedup_raw = root.get("warn_dedup") or {}
+    if not isinstance(dedup_raw, dict):
+        raise LoggingConfigError("logging.warn_dedup must be a mapping")
+    try:
+        warn_dedup_interval_sec = float(dedup_raw.get("interval_sec", 30.0))
+    except (TypeError, ValueError) as exc:
+        raise LoggingConfigError(
+            "logging.warn_dedup.interval_sec must be a number"
+        ) from exc
+    if warn_dedup_interval_sec < 0:
+        raise LoggingConfigError("logging.warn_dedup.interval_sec must be >= 0")
+    try:
+        critical_enqueue_timeout_sec = float(
+            queue_raw.get("critical_timeout_sec", 0.5)
+        )
+    except (TypeError, ValueError) as exc:
+        raise LoggingConfigError(
+            "logging.queue.critical_timeout_sec must be a number"
+        ) from exc
+    if critical_enqueue_timeout_sec < 0:
+        raise LoggingConfigError(
+            "logging.queue.critical_timeout_sec must be >= 0"
+        )
+
     reload_raw = root.get("reload") or {}
     if not isinstance(reload_raw, dict):
         raise LoggingConfigError("logging.reload must be a mapping")
@@ -417,6 +459,9 @@ def parse_logging_config(data) -> LoggingConfig:
         redaction_enabled=redaction_enabled,
         redaction_patterns=tuple(patterns),
         reload_interval_sec=reload_interval_sec,
+        audit_path=audit_path,
+        warn_dedup_interval_sec=warn_dedup_interval_sec,
+        critical_enqueue_timeout_sec=critical_enqueue_timeout_sec,
     )
 
 
@@ -495,7 +540,9 @@ class BoundedLogQueue:
       are never silently lost.
     * ``drop_oldest``: the oldest record is evicted to make room.
 
-    Dropped records are counted (``dropped_total`` / ``dropped_critical``).
+    Dropped records are counted (``dropped_total`` / ``dropped_critical`` /
+    per-level ``drop_by_level``); ``max_depth`` records the deepest the
+    queue ever got.
     """
 
     def __init__(self, maxsize: int, policy: str = "drop_newest") -> None:
@@ -505,6 +552,8 @@ class BoundedLogQueue:
         self._policy = policy
         self.dropped_total = 0
         self.dropped_critical = 0
+        self.drop_by_level: Dict[str, int] = {}
+        self.max_depth = 0
 
     @property
     def maxsize(self) -> int:
@@ -518,19 +567,30 @@ class BoundedLogQueue:
         with self._condition:
             return len(self._deque)
 
+    def _note_drop(self, record) -> None:
+        name = str(getattr(record, "levelname", "?") or "?")
+        self.drop_by_level[name] = self.drop_by_level.get(name, 0) + 1
+
+    def _note_depth(self) -> None:
+        if len(self._deque) > self.max_depth:
+            self.max_depth = len(self._deque)
+
     def put_nowait(self, record) -> bool:
         """Enqueue a record; return False when it was dropped."""
         with self._condition:
             if len(self._deque) < self._maxsize:
                 self._deque.append(record)
+                self._note_depth()
                 self._condition.notify()
                 return True
 
             critical = getattr(record, "levelno", 0) >= logging.CRITICAL
             if self._policy == "drop_oldest":
-                self._deque.popleft()
+                evicted = self._deque.popleft()
                 self.dropped_total += 1
+                self._note_drop(evicted)
                 self._deque.append(record)
+                self._note_depth()
                 self._condition.notify()
                 return True
 
@@ -540,12 +600,49 @@ class BoundedLogQueue:
                     if getattr(existing, "levelno", 0) < logging.CRITICAL:
                         del self._deque[index]
                         self.dropped_total += 1
+                        self._note_drop(existing)
                         self._deque.append(record)
+                        self._note_depth()
                         self._condition.notify()
                         return True
                 # The queue is entirely CRITICAL records: count, never hide.
                 self.dropped_critical += 1
             self.dropped_total += 1
+            self._note_drop(record)
+            return False
+
+    def put_bounded(self, record, timeout: float) -> bool:
+        """Bounded blocking enqueue for CRITICAL records.
+
+        Waits up to ``timeout`` seconds for space (non-critical records are
+        evicted first). When the queue is entirely CRITICAL and stays full,
+        the record is dropped and counted - the caller emits a fail-safe
+        alert. Never blocks the trading loop indefinitely.
+        """
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        with self._condition:
+            while True:
+                if len(self._deque) < self._maxsize:
+                    self._deque.append(record)
+                    self._note_depth()
+                    self._condition.notify()
+                    return True
+                for index, existing in enumerate(self._deque):
+                    if getattr(existing, "levelno", 0) < logging.CRITICAL:
+                        del self._deque[index]
+                        self.dropped_total += 1
+                        self._note_drop(existing)
+                        self._deque.append(record)
+                        self._note_depth()
+                        self._condition.notify()
+                        return True
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                self._condition.wait(min(remaining, 0.05))
+            self.dropped_critical += 1
+            self.dropped_total += 1
+            self._note_drop(record)
             return False
 
     def get(self, timeout: Optional[float] = None):
@@ -615,6 +712,294 @@ class RedactingFormatter(logging.Formatter):
 # ===========================================================================
 
 
+class LoggingMetrics:
+    """Thread-safe counters/latencies for the async logging pipeline.
+
+    Instrumented: queue depth, enqueue wait, listener throughput
+    (processed records per level), per-destination write latency and
+    rotation count, plus the reliable audit sink's write/failure counters.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.started_monotonic = time.monotonic()
+        self.enqueue_total = 0
+        self.enqueue_wait_total_sec = 0.0
+        self.enqueue_wait_max_sec = 0.0
+        self.processed_total = 0
+        self.processed_by_level: Dict[str, int] = {}
+        self.write_calls = 0
+        self.write_latency_total_sec = 0.0
+        self.write_latency_max_sec = 0.0
+        self.rotation_count = 0
+        self.audit_writes = 0
+        self.audit_failures = 0
+        self.critical_fail_safe_alerts = 0
+
+    def record_enqueue(self, wait_sec: float) -> None:
+        with self._lock:
+            self.enqueue_total += 1
+            self.enqueue_wait_total_sec += wait_sec
+            self.enqueue_wait_max_sec = max(self.enqueue_wait_max_sec, wait_sec)
+
+    def record_processed(self, levelname: str) -> None:
+        with self._lock:
+            self.processed_total += 1
+            key = str(levelname or "?")
+            self.processed_by_level[key] = self.processed_by_level.get(key, 0) + 1
+
+    def record_write(self, latency_sec: float) -> None:
+        with self._lock:
+            self.write_calls += 1
+            self.write_latency_total_sec += latency_sec
+            self.write_latency_max_sec = max(self.write_latency_max_sec, latency_sec)
+
+    def note_rotation(self) -> None:
+        with self._lock:
+            self.rotation_count += 1
+
+    def note_audit_write(self) -> None:
+        with self._lock:
+            self.audit_writes += 1
+
+    def note_audit_failure(self) -> None:
+        with self._lock:
+            self.audit_failures += 1
+
+    def note_fail_safe_alert(self) -> None:
+        with self._lock:
+            self.critical_fail_safe_alerts += 1
+
+    def snapshot(self) -> dict:
+        uptime = max(time.monotonic() - self.started_monotonic, 1e-9)
+        with self._lock:
+            return {
+                "uptime_sec": round(uptime, 3),
+                "enqueue_total": self.enqueue_total,
+                "enqueue_wait_total_sec": round(self.enqueue_wait_total_sec, 6),
+                "enqueue_wait_avg_sec": round(
+                    self.enqueue_wait_total_sec / max(self.enqueue_total, 1), 6
+                ),
+                "enqueue_wait_max_sec": round(self.enqueue_wait_max_sec, 6),
+                "processed_total": self.processed_total,
+                "processed_by_level": dict(self.processed_by_level),
+                "throughput_per_sec": round(
+                    self.processed_total / uptime, 3
+                ),
+                "write_calls": self.write_calls,
+                "write_latency_total_sec": round(self.write_latency_total_sec, 6),
+                "write_latency_avg_sec": round(
+                    self.write_latency_total_sec / max(self.write_calls, 1), 6
+                ),
+                "write_latency_max_sec": round(self.write_latency_max_sec, 6),
+                "rotation_count": self.rotation_count,
+                "audit_writes": self.audit_writes,
+                "audit_failures": self.audit_failures,
+                "critical_fail_safe_alerts": self.critical_fail_safe_alerts,
+            }
+
+
+class AuditSink:
+    """Reliable, synchronous, lock-protected append-only audit file.
+
+    Execution/ledger events (``[ledger-event]`` lines, the
+    ``trading_engine.engine.ledger_events`` logger, records flagged
+    ``audit=True``) plus every ERROR/CRITICAL record are written here on
+    the emitting thread and fsynced - independent of the best-effort async
+    queue, so trade lifecycle history cannot be lost to backpressure.
+    """
+
+    def __init__(self, path: str, formatter: RedactingFormatter,
+                 metrics: LoggingMetrics) -> None:
+        self.path = os.fspath(path)
+        directory = os.path.dirname(self.path) or "."
+        os.makedirs(directory, exist_ok=True)
+        self._lock = threading.Lock()
+        self._formatter = formatter
+        self._metrics = metrics
+        self._handle = open(self.path, "a", encoding="utf-8")
+
+    @staticmethod
+    def is_audit_record(record: logging.LogRecord) -> bool:
+        if record.levelno >= logging.ERROR:
+            return True
+        if getattr(record, "audit", False):
+            return True
+        if record.name == "trading_engine.engine.ledger_events":
+            return True
+        try:
+            if record.getMessage().startswith("[ledger-event]"):
+                return True
+        except Exception:
+            pass
+        return False
+
+    def write(self, record: logging.LogRecord) -> None:
+        """Append one formatted record and fsync. Never raises."""
+        try:
+            line = self._formatter.format(record) + "\n"
+            with self._lock:
+                self._handle.write(line)
+                self._handle.flush()
+                try:
+                    os.fsync(self._handle.fileno())
+                except OSError:
+                    pass
+            self._metrics.note_audit_write()
+        except Exception:
+            self._metrics.note_audit_failure()
+
+    def flush(self) -> None:
+        try:
+            with self._lock:
+                self._handle.flush()
+                try:
+                    os.fsync(self._handle.fileno())
+                except OSError:
+                    pass
+        except Exception:
+            self._metrics.note_audit_failure()
+
+    def close(self) -> None:
+        try:
+            with self._lock:
+                self._handle.flush()
+                self._handle.close()
+        except Exception:
+            pass
+
+
+class _TrackedRotatingFileHandler(logging.handlers.RotatingFileHandler):
+    """RotatingFileHandler that counts rollovers in the shared metrics."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        self._log_metrics = kwargs.pop("_log_metrics", None)
+        super().__init__(*args, **kwargs)
+
+    def doRollover(self) -> None:
+        try:
+            super().doRollover()
+        finally:
+            if self._log_metrics is not None:
+                self._log_metrics.note_rotation()
+
+
+class _WarningDedup:
+    """First-emit / periodic-summary / final-count for repeated warnings.
+
+    Repeated identical WARNING records (same logger, level, function and
+    formatted message) are suppressed after the first emission; every
+    ``interval`` seconds a synthetic summary reports how many repeats were
+    suppressed, and ``finalize`` emits the final count on shutdown. ERROR
+    and CRITICAL are never suppressed (they also reach the audit sink).
+    """
+
+    def __init__(self, interval: float = 30.0) -> None:
+        self._interval = max(0.0, float(interval))
+        self._lock = threading.Lock()
+        self._keys: Dict[tuple, dict] = {}
+
+    @property
+    def enabled(self) -> bool:
+        return self._interval > 0
+
+    def set_interval(self, interval: float) -> None:
+        with self._lock:
+            self._interval = max(0.0, float(interval))
+            if not self.enabled:
+                self._keys.clear()
+
+    @staticmethod
+    def _key(record: logging.LogRecord):
+        try:
+            msg = record.getMessage()
+        except Exception:
+            msg = str(getattr(record, "msg", ""))
+        return (record.name, record.levelno,
+                getattr(record, "funcName", "") or "", str(msg))
+
+    @staticmethod
+    def _summary_record(name: str, msg: str, *, periodic: bool,
+                        total: int, suppressed: int, since: float):
+        if periodic:
+            text = (
+                f"[log-dedup] repeated warning x{total} "
+                f"(suppressed {suppressed} since {time.strftime('%H:%M:%S', time.localtime(since))}): {msg}"
+            )
+        else:
+            text = (
+                f"[log-dedup] final: warning repeated x{total} total "
+                f"(suppressed {suppressed}): {msg}"
+            )
+        record = logging.LogRecord(
+            name="trading_engine.monitoring.logging_config",
+            level=logging.WARNING,
+            pathname=__file__,
+            lineno=0,
+            funcName="warn_dedup",
+            msg=text,
+            args=(),
+            exc_info=None,
+        )
+        record.trace_id = current_trace_id()
+        return record
+
+    def admit(self, record: logging.LogRecord):
+        """Return the record to emit, a summary record, or None (suppressed).
+
+        Defensive: a malformed/corrupt tracking entry is rebuilt instead of
+        crashing the listener thread (a dead listener silently loses ALL
+        subsequent logging).
+        """
+        if not self.enabled:
+            return record
+        key = self._key(record)
+        now = time.monotonic()
+        with self._lock:
+            entry = self._keys.get(key)
+            if not isinstance(entry, dict) or "last_emit" not in entry:
+                self._keys[key] = {
+                    "total": 1, "last_emit": now, "pending": 0,
+                    "msg": key[3],
+                }
+                return record
+            entry["total"] = int(entry.get("total", 1)) + 1
+            if now - entry["last_emit"] >= self._interval:
+                summary = self._summary_record(
+                    record.name, entry["msg"], periodic=True,
+                    total=entry["total"],
+                    suppressed=int(entry.get("pending", 0)) + 1,
+                    since=entry["last_emit"],
+                )
+                entry["last_emit"] = now
+                entry["pending"] = 0
+                return summary
+            entry["pending"] = int(entry.get("pending", 0)) + 1
+            return None
+
+    def finalize(self, handlers: Sequence[logging.Handler]) -> None:
+        """Emit the final suppressed count for every repeated warning."""
+        with self._lock:
+            pending = [
+                (k, e) for k, e in self._keys.items()
+                if isinstance(e, dict) and int(e.get("pending", 0)) > 0
+            ]
+            self._keys.clear()
+        for _key, entry in pending:
+            record = self._summary_record(
+                "", entry.get("msg", ""), periodic=False,
+                total=int(entry.get("total", 1)),
+                suppressed=int(entry.get("pending", 0)),
+                since=entry.get("last_emit", time.monotonic()),
+            )
+            for handler in handlers:
+                try:
+                    if record.levelno >= handler.level:
+                        handler.handle(record)
+                except Exception:
+                    continue
+
+
 class _FastQueueHandler(logging.Handler):
     """QueueHandler variant that does NOT format in the calling thread.
 
@@ -623,9 +1008,20 @@ class _FastQueueHandler(logging.Handler):
     pipeline; third-party records are left to their own handlers.
     """
 
-    def __init__(self, queue: BoundedLogQueue) -> None:
+    def __init__(self, queue: BoundedLogQueue, *,
+                 metrics: Optional[LoggingMetrics] = None,
+                 critical_timeout: float = 0.5) -> None:
         super().__init__()
         self.queue = queue
+        self._metrics = metrics
+        self._critical_timeout = max(0.0, float(critical_timeout))
+        self._audit_sink: Optional[AuditSink] = None
+
+    def set_audit_sink(self, sink: Optional[AuditSink]) -> None:
+        self._audit_sink = sink
+
+    def set_critical_timeout(self, timeout: float) -> None:
+        self._critical_timeout = max(0.0, float(timeout))
 
     def filter(self, record: logging.LogRecord) -> bool:
         # Run the configured filter chain first (TraceIdFilter stamps the
@@ -642,10 +1038,60 @@ class _FastQueueHandler(logging.Handler):
         self.queue.put_nowait(record)
 
     def emit(self, record: logging.LogRecord) -> None:
+        started = time.monotonic()
+        sink = self._audit_sink
         try:
-            self.enqueue(self.prepare(record))
+            # Reliable audit path first: execution/audit events and
+            # ERROR/CRITICAL are fsynced synchronously, never queued only.
+            if sink is not None and AuditSink.is_audit_record(record):
+                sink.write(record)
+            if record.levelno >= logging.CRITICAL:
+                ok = self.queue.put_bounded(record, self._critical_timeout)
+                if not ok:
+                    self._fail_safe_alert(record, sink)
+            else:
+                # Non-critical drops are the documented overflow policy;
+                # they are counted (dropped_total / drop_by_level) and
+                # reported by the listener. Only CRITICAL loss escalates.
+                self.queue.put_nowait(record)
         except Exception:  # a broken record must never break the app thread
             self.handleError(record)
+        finally:
+            if self._metrics is not None:
+                self._metrics.record_enqueue(time.monotonic() - started)
+
+    def _fail_safe_alert(self, record, sink) -> None:
+        """A CRITICAL record could not be queued after bounded blocking.
+
+        Never block the trading loop: alert the operator on stderr and
+        duplicate the fact into the reliable audit sink (best effort).
+        """
+        alert = logging.LogRecord(
+            name="trading_engine.monitoring.logging_config",
+            level=logging.CRITICAL,
+            pathname=__file__,
+            lineno=0,
+            funcName="fail_safe",
+            msg=(
+                "log queue fail-safe: CRITICAL record lost after %.3fs "
+                "bounded blocking (queue entirely CRITICAL; record=%r)"
+            ),
+            args=(self._critical_timeout,
+                  record.getMessage() if hasattr(record, "getMessage") else repr(record)),
+            exc_info=None,
+        )
+        alert.trace_id = current_trace_id()
+        try:
+            print(f"[FAIL-SAFE] {alert.getMessage()}", file=sys.stderr)
+        except Exception:
+            pass
+        if sink is not None:
+            try:
+                sink.write(alert)
+            except Exception:
+                pass
+        if self._metrics is not None:
+            self._metrics.note_fail_safe_alert()
 
 
 class _QueueListener(threading.Thread):
@@ -653,9 +1099,13 @@ class _QueueListener(threading.Thread):
 
     _SENTINEL = object()
 
-    def __init__(self, queue: BoundedLogQueue) -> None:
+    def __init__(self, queue: BoundedLogQueue, *,
+                 metrics: Optional[LoggingMetrics] = None,
+                 warn_dedup_interval: float = 30.0) -> None:
         super().__init__(name="TradingEngineLogListener", daemon=True)
         self.queue = queue
+        self._metrics = metrics
+        self._dedup = _WarningDedup(interval=warn_dedup_interval)
         self._handlers: List[logging.Handler] = []
         self._handlers_lock = threading.Lock()
         self._last_drop_report = 0.0
@@ -665,6 +1115,9 @@ class _QueueListener(threading.Thread):
     def set_handlers(self, handlers: Sequence[logging.Handler]) -> None:
         with self._handlers_lock:
             self._handlers = list(handlers)
+
+    def set_dedup_interval(self, interval: float) -> None:
+        self._dedup.set_interval(interval)
 
     def _snapshot_handlers(self) -> List[logging.Handler]:
         with self._handlers_lock:
@@ -681,17 +1134,55 @@ class _QueueListener(threading.Thread):
             record = self.queue.get()
             if record is self._SENTINEL:
                 break
-            for handler in self._snapshot_handlers():
-                # Enforce the output level explicitly: handler.handle() does
-                # not apply handler.level (that check lives in the caller's
-                # callHandlers(), which the queue bypasses).
-                if record.levelno < handler.level:
-                    continue
+            try:
+                self._dispatch(record)
+                self._report_drops()
+            except Exception:
+                # A single malformed record must never kill the listener:
+                # the whole pipeline would silently stop writing logs.
                 try:
-                    handler.handle(record)
-                except Exception:  # one broken handler must not stop the rest
+                    for handler in self._snapshot_handlers():
+                        handler.handle(record)
+                except Exception:
                     continue
-            self._report_drops()
+        # Shutdown drain: final dedup counts, then flush every handler so no
+        # accepted record is still buffered when the process exits.
+        try:
+            self._dedup.finalize(self._snapshot_handlers())
+        except Exception:
+            pass
+        for handler in self._snapshot_handlers():
+            try:
+                handler.flush()
+            except Exception:
+                continue
+
+    def _dispatch(self, record: logging.LogRecord) -> None:
+        """One record through the dedup gate into every output handler."""
+        if record.levelno == logging.WARNING:
+            try:
+                record = self._dedup.admit(record)
+            except Exception:
+                # Dedup can never cost a record: emit it directly.
+                record = record
+        if record is None:
+            return  # suppressed duplicate warning (counted in the deduper)
+        if self._metrics is not None:
+            self._metrics.record_processed(getattr(record, "levelname", "?"))
+        for handler in self._snapshot_handlers():
+            # Enforce the output level explicitly: handler.handle() does
+            # not apply handler.level (that check lives in the caller's
+            # callHandlers(), which the queue bypasses).
+            if record.levelno < handler.level:
+                continue
+            started = time.monotonic()
+            try:
+                handler.handle(record)
+            except Exception:  # one broken handler must not stop the rest
+                continue
+            finally:
+                if self._metrics is not None:
+                    self._metrics.record_write(time.monotonic() - started)
 
     def _report_drops(self) -> None:
         """Throttled warning when records were dropped (never silent)."""
@@ -711,10 +1202,11 @@ class _QueueListener(threading.Thread):
             funcName="report_drops",
             msg=(
                 "log queue overflow: %d record(s) dropped "
-                "(critical_dropped=%d, policy=%s, queue_size=%d)"
+                "(critical_dropped=%d, policy=%s, queue_size=%d, by_level=%s)"
             ),
             args=(dropped, self.queue.dropped_critical,
-                  getattr(self.queue, "_policy", "?"), self.queue.maxsize),
+                  getattr(self.queue, "_policy", "?"), self.queue.maxsize,
+                  dict(self.queue.drop_by_level)),
             exc_info=None,
         )
         record.trace_id = current_trace_id()  # formatter requires the attr
@@ -753,6 +1245,7 @@ class LoggingController:
     def __init__(self, config: LoggingConfig) -> None:
         self._lock = threading.RLock()
         self._config = config
+        self._metrics = LoggingMetrics()
         self._queue = BoundedLogQueue(config.queue_max_size, config.overflow_policy)
         self._queue_handler: Optional[_FastQueueHandler] = None
         self._listener: Optional[_QueueListener] = None
@@ -760,6 +1253,7 @@ class LoggingController:
         self._formatters: List[RedactingFormatter] = []
         self._watcher: Optional[_ConfigWatcher] = None
         self._watcher_path: Optional[str] = None
+        self._audit_sink: Optional[AuditSink] = None
 
         # Snapshot of the pre-existing root state, restored on shutdown.
         # pytest capture handlers are excluded: they belong to the test
@@ -880,14 +1374,56 @@ class LoggingController:
             self._queue.set_policy(config.overflow_policy)
 
             if self._listener is None:
-                self._listener = _QueueListener(self._queue)
-                self._queue_handler = _FastQueueHandler(self._queue)
+                self._listener = _QueueListener(
+                    self._queue,
+                    metrics=self._metrics,
+                    warn_dedup_interval=config.warn_dedup_interval_sec,
+                )
+                self._queue_handler = _FastQueueHandler(
+                    self._queue,
+                    metrics=self._metrics,
+                    critical_timeout=config.critical_enqueue_timeout_sec,
+                )
                 self._queue_handler.setLevel(logging.DEBUG)
                 # Stamp trace_id onto every record on the EMITTING thread.
                 self._queue_handler.addFilter(TraceIdFilter())
                 root.addHandler(self._queue_handler)
                 self._listener.start()
+            else:
+                self._listener.set_dedup_interval(config.warn_dedup_interval_sec)
+                self._queue_handler.set_critical_timeout(
+                    config.critical_enqueue_timeout_sec
+                )
             self._listener.set_handlers(list(new_handlers.values()))
+
+            # Reliable audit sink (execution/audit events, ERROR, CRITICAL):
+            # rebuild only when the path changed. Always fsynced on the
+            # emitting thread - independent of the best-effort queue.
+            if config.audit_path:
+                audit_path = _resolve_output_path(config.audit_path)
+                if (
+                    self._audit_sink is None
+                    or os.path.abspath(self._audit_sink.path)
+                    != os.path.abspath(str(audit_path))
+                ):
+                    if self._audit_sink is not None:
+                        self._audit_sink.close()
+                    audit_formatter = RedactingFormatter(
+                        fmt="%(asctime)s %(levelname)-8s [%(trace_id)s] %(name)s %(funcName)s:%(lineno)d %(message)s",
+                        datefmt="%Y-%m-%d %H:%M:%S",
+                        extra_patterns=config.redaction_patterns,
+                        enabled=config.redaction_enabled,
+                    )
+                    audit_formatter.converter = _ist_converter
+                    self._audit_sink = AuditSink(
+                        str(audit_path), audit_formatter, self._metrics
+                    )
+                self._queue_handler.set_audit_sink(self._audit_sink)
+            else:
+                self._queue_handler.set_audit_sink(None)
+                if self._audit_sink is not None:
+                    self._audit_sink.close()
+                    self._audit_sink = None
 
             # File watcher: only stopped here (starting is the caller's
             # decision in configure_logging_from_file); a reload never
@@ -933,8 +1469,7 @@ class LoggingController:
             )
         return not isinstance(handler, logging.handlers.RotatingFileHandler)
 
-    @staticmethod
-    def _build_handler(spec: OutputSpec) -> logging.Handler:
+    def _build_handler(self, spec: OutputSpec) -> logging.Handler:
         if spec.path is None:
             return logging.StreamHandler(sys.stderr)
         path = _resolve_output_path(spec.path)
@@ -943,11 +1478,12 @@ class LoggingController:
         if spec.max_bytes is not None:
             # Size-based rotation: rolls to <file>.1, .2, ... keeping
             # `backup_count` rotated files, then the oldest is overwritten.
-            return logging.handlers.RotatingFileHandler(
+            return _TrackedRotatingFileHandler(
                 str(path),
                 maxBytes=spec.max_bytes,
                 backupCount=spec.backup_count,
                 encoding="utf-8",
+                _log_metrics=self._metrics,
             )
         return logging.FileHandler(str(path), encoding="utf-8")
 
@@ -963,13 +1499,23 @@ class LoggingController:
     # lifecycle
     # ------------------------------------------------------------------
     def flush(self, timeout: float = 5.0) -> bool:
-        """Wait until the queue is drained (bounded wait)."""
+        """Wait until the queue is drained (bounded wait) and the audit
+        sink is fsynced. Returns True when everything was flushed."""
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             if self._queue.qsize() == 0:
-                return True
+                break
             time.sleep(0.01)
+        if self._audit_sink is not None:
+            self._audit_sink.flush()
         return self._queue.qsize() == 0
+
+    def flush_audit(self) -> bool:
+        """Fsync the reliable audit sink (used before execution commits)."""
+        if self._audit_sink is None:
+            return True
+        self._audit_sink.flush()
+        return True
 
     def status(self) -> dict:
         config = self._config
@@ -988,9 +1534,17 @@ class LoggingController:
                 "max_size": self._queue.maxsize,
                 "policy": self._queue._policy,
                 "pending": self._queue.qsize(),
+                "max_depth": self._queue.max_depth,
                 "dropped_total": self._queue.dropped_total,
                 "dropped_critical": self._queue.dropped_critical,
+                "drop_by_level": dict(self._queue.drop_by_level),
             },
+            "audit": {
+                "path": self._audit_sink.path if self._audit_sink is not None else None,
+                "writes": self._metrics.audit_writes,
+                "failures": self._metrics.audit_failures,
+            },
+            "metrics": self._metrics.snapshot(),
             "watcher_active": bool(
                 self._watcher is not None and self._watcher.is_alive()
             ),
@@ -1010,6 +1564,10 @@ class LoggingController:
                 except Exception:
                     pass
                 self._queue_handler = None
+            if self._audit_sink is not None:
+                self._audit_sink.flush()
+                self._audit_sink.close()
+                self._audit_sink = None
             for handler in self._handlers.values():
                 self._close_handler(handler)
             self._handlers = {}
@@ -1347,6 +1905,9 @@ __all__ = [
     "NamespaceControl",
     "OutputSpec",
     "LoggingController",
+    "LoggingMetrics",
+    "AuditSink",
+    "BoundedLogQueue",
     "DEFAULT_LOGGING_CONFIG",
     "DEFAULT_CONFIG_PATH",
     "configure_logging_from_file",

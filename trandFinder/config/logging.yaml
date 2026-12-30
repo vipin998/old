@@ -133,6 +133,20 @@ logging:
                              # CRITICAL records are never dropped by
                              # drop_newest; dropped records are counted
                              # and reported.
+    critical_timeout_sec: 0.5  # bounded blocking wait for CRITICAL records
+
+  # ---- Reliable audit sink (independent of the best-effort queue) ----
+  # Execution/ledger events ([ledger-event] lines) plus every ERROR and
+  # CRITICAL record are fsynced here synchronously on the emitting thread,
+  # so trade lifecycle history cannot be lost to log backpressure.
+  audit:
+    path: logs/audit.log
+
+  # ---- Repeated-identical-warning dedup ----
+  # First occurrence is logged, duplicates are counted, a periodic summary
+  # is emitted, and the final count is written on shutdown. 0 disables.
+  warn_dedup:
+    interval_sec: 30
 
   # ---- Secret redaction (applies to every destination) ----
   redaction:

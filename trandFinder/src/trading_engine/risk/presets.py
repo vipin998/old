@@ -13,6 +13,11 @@ import os
 from dataclasses import replace
 
 from trading_engine.models import TimeFrame
+from trading_engine.utils.guards import (
+    normalize_trailing_config,
+    parse_trail_after,
+    parse_trailing_pct,
+)
 
 _presets_log = logging.getLogger(__name__)
 
@@ -58,6 +63,15 @@ RR_PRESETS = {
 # trades too), not just trend-engine trades.
 _ATR_TRAIL_PRESETS = {"8", "13", "15", "18", "23", "28", "30"}
 
+# Scalp / high-win-rate presets trade the FAST timeframes only. On 10-15min
+# their tight stops and high-WR gates produce ~0 entries and the optimizer
+# falls back to a starved timeframe (observed 2026-12-28 replay: presets
+# 7/16 stuck on 15min with zero trades all day while the bridge executed
+# almost nothing). Scoped to 1-5min in live mode (same mechanism preset 33
+# already uses for its own timeframe list).
+_SCALP_TF_SCOPE_KEYS = {"3", "7", "10", "14", "16", "19", "22", "27"}
+_SCALP_TF_SCOPE = [TimeFrame.M1, TimeFrame.M2, TimeFrame.M3, TimeFrame.M5]
+
 # Target-profile mapping: one target philosophy per preset. The interactive
 # JSON load applies a single template to every preset; profiles fix that so
 # tight scalps no longer inherit trend-runner target widening.
@@ -79,6 +93,18 @@ def _env_float(name, default):
         return float(os.getenv(name, "") or default)
     except ValueError:
         return float(default)
+
+
+def _env_trail_after(name, default):
+    """Strict config-boundary parse for trailing activation env knobs."""
+    return parse_trail_after(os.getenv(name, ""), default=float(default))
+
+
+def _env_trail_distance(name, default):
+    """Strict config-boundary parse for trailing distance env knobs."""
+    return parse_trailing_pct(
+        os.getenv(name, ""), field=name, default=float(default)
+    )
 
 
 def _preset_target_profile(key):
@@ -167,7 +193,7 @@ def apply_preset_feature_overrides(cfg, preset_key, live=False):
 
     # ---- Preset 32: Trend Ignition (full regime stack) ----
     if key == "32":
-        return replace(
+        return normalize_trailing_config(replace(
             cfg,
             regime_detection_enabled=True,
             regime_router_enabled=True,
@@ -191,11 +217,11 @@ def apply_preset_feature_overrides(cfg, preset_key, live=False):
             direction_lock_minutes=60,
             breakout_use_fractal_levels=True,
             pullback_require_established_trend=True,
-        )
+        ))
 
     # ---- Preset 33: Trend Runner (trend engine + ATR trail, no fixed TP) ----
     if key == "33":
-        return replace(
+        return normalize_trailing_config(replace(
             cfg,
             regime_detection_enabled=True,
             regime_router_enabled=True,
@@ -219,11 +245,11 @@ def apply_preset_feature_overrides(cfg, preset_key, live=False):
             # Trend Runner on 3min lost -206.89 (the only losing Trend Runner
             # timeframe), while 1min/2min/5min are all net positive.
             selected_timeframes=[TimeFrame.M1, TimeFrame.M2, TimeFrame.M5, TimeFrame.M10],
-        )
+        ))
 
     # ---- Preset 34: Ride The Trend (no fixed TP - ride every entry) ----
     if key == "34":
-        return replace(
+        return normalize_trailing_config(replace(
             cfg,
             ride_trend_mode=True,
             regime_detection_enabled=True,
@@ -240,7 +266,7 @@ def apply_preset_feature_overrides(cfg, preset_key, live=False):
             # Anti stop-hunt buffer: slightly wider stop so noise wicks do not
             # stop the trade out before the trend runs.
             sl_buffer_mult=0.15,
-        )
+        ))
 
     # ---- Wide trend presets: ATR trailing on every engine ----
     if key in _ATR_TRAIL_PRESETS:
@@ -268,6 +294,20 @@ def apply_preset_feature_overrides(cfg, preset_key, live=False):
         _vol_gate["enabled"] = str(
             os.getenv("LIVE_VOLUME_FILTER", "0") or "0"
         ).strip().lower() not in ("0", "false", "no", "off")
+        # Scalp/high-WR presets: constrain the optimizer's candidate
+        # timeframes to 1-5min so a starved 15min can never win best_tf.
+        _tf_scope = getattr(cfg, "selected_timeframes", None)
+        if key in _SCALP_TF_SCOPE_KEYS:
+            _tf_scope = list(_SCALP_TF_SCOPE)
+        # Best-TF ranking floor (answers default 5): env-overridable so thin
+        # timeframes can rank on quiet days (relaxGate.md §1 fix 3).
+        _min_rank = int(getattr(cfg, "min_trades_for_ranking", 5) or 5)
+        _min_rank_raw = str(os.getenv("LIVE_MIN_TRADES_FOR_RANKING", "") or "").strip()
+        if _min_rank_raw:
+            try:
+                _min_rank = max(0, int(float(_min_rank_raw)))
+            except ValueError:
+                pass
         cfg = replace(
             cfg,
             regime_detection_enabled=True,
@@ -285,10 +325,43 @@ def apply_preset_feature_overrides(cfg, preset_key, live=False):
                 str(os.getenv("LIVE_EARLY_ENTRIES", "0") or "0")
                 .strip().lower() not in ("0", "false", "no", "off")
             ),
+            # EMA-order alignment gate (trend chain): LIVE_EMA_ALIGNMENT=0
+            # removes it - redundant with slope+HTF+regime direction checks
+            # (relaxGate.md §5).
+            require_ema_alignment=(
+                str(os.getenv("LIVE_EMA_ALIGNMENT", "1") or "1")
+                .strip().lower() not in ("0", "false", "no", "off")
+            ),
+            # Regime classification thresholds (trend strength / direction):
+            # lower to flip regimes earlier, 0 to disable the condition.
+            regime_adx_trend_min=_env_float(
+                "LIVE_REGIME_ADX_TREND_MIN",
+                str(getattr(cfg, "regime_adx_trend_min", 22.0) or 22.0)),
+            regime_di_spread_min=_env_float(
+                "LIVE_REGIME_DI_SPREAD_MIN",
+                str(getattr(cfg, "regime_di_spread_min", 0.05) or 0.05)),
             regime_scalp_only_in_range=False,
             regime_require_valid_entry=False,
             trend_engine_enabled=False,
             chop_veto_enabled=True,
+            # Sideways EMA-gap filter: relaxed (off) by default in live mode
+            # (it killed the 10:14 cross bar on 2026-12-29 and only ~4
+            # candidates/day); LIVE_SIDEWAYS_FILTER=1 re-enables it.
+            avoid_sideways_market=(
+                str(os.getenv("LIVE_SIDEWAYS_FILTER", "0") or "0")
+                .strip().lower() not in ("0", "false", "no", "off")
+            ),
+            # Scalp/high-WR presets trade 1-5min only (see _SCALP_TF_SCOPE).
+            selected_timeframes=_tf_scope,
+            # TF-suitability floor: scalp/high-WR presets get 1.2 (their
+            # post-floor TP/SL is 1.25-1.43, so the hard-coded 1.5 skipped
+            # every sub-10min TF for them - observed 2026-12-28 replay:
+            # presets 7/16 "skipped: low TF with tight TP" on all TFs).
+            # Env-overridable for every preset: LIVE_TF_MIN_TP_SL.
+            tf_suitability_min_tp_sl_ratio=_env_float(
+                "LIVE_TF_MIN_TP_SL",
+                "1.2" if key in _SCALP_TF_SCOPE_KEYS else "1.5"),
+            min_trades_for_ranking=_min_rank,
             max_same_direction_losses=max(_lock_losses, 2),
             direction_lock_minutes=max(_lock_minutes, 60),
             cooldown_enabled=True,
@@ -303,6 +376,8 @@ def apply_preset_feature_overrides(cfg, preset_key, live=False):
             #    downtrend, no shorts in a confirmed uptrend).
             #  - volume confirmation: REMOVED by default; LIVE_VOLUME_FILTER=1
             #    re-enables the prompt-loaded volume filter.
+            #  - sideways EMA-gap filter: relaxed (off) by default;
+            #    LIVE_SIDEWAYS_FILTER=1 re-enables it.
             #  - rolling-chop entry veto (0 disables): suppress NEW entries
             #    when the rolling chop ratio exceeds this. The ratio is
             #    sum|dClose| / (rolling high-low range) over
@@ -348,8 +423,8 @@ def apply_preset_feature_overrides(cfg, preset_key, live=False):
             trailing_stop={
                 "enabled": str(os.getenv("LIVE_TRAILING_STOP", "1") or "1")
                 .strip().lower() not in ("0", "false", "no", "off"),
-                "trail_after_profit_pct": _env_float("LIVE_TRAIL_ACTIVATION_PCT", "0.5"),
-                "trail_distance_pct": _env_float("LIVE_TRAIL_DISTANCE_PCT", "0.3"),
+                "trail_after_profit_pct": _env_trail_after("LIVE_TRAIL_ACTIVATION_PCT", 0.5),
+                "trail_distance_pct": _env_trail_distance("LIVE_TRAIL_DISTANCE_PCT", 0.3),
             },
             # Trend-confirmation in the buy/sell decision (env-gated): the
             # higher-timeframe trend and price-vs-EMA position must agree with
@@ -406,4 +481,4 @@ def apply_preset_feature_overrides(cfg, preset_key, live=False):
             cfg = _apply_target_profile(cfg, key)
             _presets_log.debug("[presets] target profile=%s | preset=%s",
                                _preset_target_profile(key), key)
-    return cfg
+    return normalize_trailing_config(cfg)

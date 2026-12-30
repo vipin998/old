@@ -39,6 +39,7 @@ _ENV_FIELDS = {
     "live_feed_use_rest_reconcile": ("LIVE_FEED_USE_REST_RECONCILE", bool),
     "live_feed_reconcile_tolerance_pts": ("LIVE_FEED_RECONCILE_TOLERANCE_PTS", float),
     "live_feed_max_memory_bars": ("LIVE_FEED_MAX_MEMORY_BARS", int),
+    "live_feed_keep_last_runs": ("LIVE_FEED_KEEP_LAST_RUNS", int),
     "live_chop_veto_max_chop": ("LIVE_CHOP_VETO_MAX", float),
     "live_chop_veto_window": ("LIVE_CHOP_VETO_WINDOW", int),
     "data_mode": ("DATA_MODE", str),
@@ -120,6 +121,17 @@ def apply_live_feed_env_overrides(config):
             updates[field] = value
         except (TypeError, ValueError):
             print(f"  [LIVE-FEED] Ignoring invalid {env_name}={raw!r}")
+
+    # HTF_CONFIRM / HTF_CONFIRM2: run the higher-timeframe anchors as entry
+    # confirmations (require_htf_alignment / require_htf2_alignment) instead
+    # of standalone competitor timeframes. Off unless the env var is set.
+    for _htf_env, _htf_field in (
+        ("HTF_CONFIRM", "require_htf_alignment"),
+        ("HTF_CONFIRM2", "require_htf2_alignment"),
+    ):
+        _htf_raw = os.getenv(_htf_env)
+        if _htf_raw is not None and str(_htf_raw).strip() != "":
+            updates[_htf_field] = _as_bool(_htf_raw)
 
     # EARLY_ENTRY_MODE=1: relax the TF minimum-bars gate (time-based floor)
     # and stop the preflight from skipping timeframes - the strategy runs on

@@ -13,6 +13,7 @@ from datetime import timedelta
 from .backtest_helpers import _expected_bars_per_session, _timeframe_minutes
 from .backtest_math import _is_nan, _safe_round
 from trading_engine.models import Trade, TradeType
+from trading_engine.utils.guards import parse_trail_after, parse_trailing_pct
 
 _log = logging.getLogger(__name__)
 
@@ -22,17 +23,43 @@ class TradeManagementMixin:
         """Wire up trailing target, trailing stop, breakeven, partial exits."""
         # -- trailing target (profit-taking trail) --
         trail_tgt = getattr(config, "trailing_target", {})
-        if trail_tgt and trail_tgt.get("enabled", False):
-            trade.trailing_target_enabled = True
-            trade.trail_after_profit_pct = trail_tgt.get("trail_after_profit_pct", 0.5)
-            trade.trail_distance_pct = trail_tgt.get("trail_distance_pct", 0.3)
+        if isinstance(trail_tgt, dict) and trail_tgt.get("enabled", False):
+            try:
+                after = parse_trail_after(
+                    trail_tgt.get("trail_after_profit_pct", 0.5), default=0.5
+                )
+                dist = parse_trailing_pct(
+                    trail_tgt.get("trail_distance_pct", 0.3),
+                    field="trailing_target.trail_distance_pct", default=0.3,
+                )
+                trade.trailing_target_enabled = True
+                trade.trail_after_profit_pct = after
+                trade.trail_distance_pct = dist
+            except (TypeError, ValueError) as exc:
+                _log.error(
+                    "[trade] invalid trailing_target config (disabled for new trades): %s",
+                    exc,
+                )
 
         # -- trailing stop loss (profit-protection trail) --
         trail_stop = getattr(config, "trailing_stop", {})
-        if trail_stop and trail_stop.get("enabled", False):
-            trade.trailing_stop_enabled = True
-            trade.trail_stop_after_profit_pct = trail_stop.get("trail_after_profit_pct", 0.5)
-            trade.trail_stop_distance_pct = trail_stop.get("trail_distance_pct", 0.3)
+        if isinstance(trail_stop, dict) and trail_stop.get("enabled", False):
+            try:
+                after = parse_trail_after(
+                    trail_stop.get("trail_after_profit_pct", 0.5), default=0.5
+                )
+                dist = parse_trailing_pct(
+                    trail_stop.get("trail_distance_pct", 0.3),
+                    field="trailing_stop.trail_distance_pct", default=0.3,
+                )
+                trade.trailing_stop_enabled = True
+                trade.trail_stop_after_profit_pct = after
+                trade.trail_stop_distance_pct = dist
+            except (TypeError, ValueError) as exc:
+                _log.error(
+                    "[trade] invalid trailing_stop config (disabled for new trades): %s",
+                    exc,
+                )
 
         # -- breakeven stop --
         be = getattr(config, "breakeven_stop", {})

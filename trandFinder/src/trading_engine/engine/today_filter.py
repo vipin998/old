@@ -175,8 +175,13 @@ class TodayFilterMixin:
             return summary_df
 
         df = summary_df.copy()
+        from trading_engine.models.task_status import is_rankable_status
         for idx, row in df.iterrows():
             tf_name = row.get("timeframe")
+            # Failed/insufficient rows keep their typed status and error —
+            # never overwrite them with zero-profit metrics.
+            if "status" in df.columns and not is_rankable_status(row.get("status")):
+                continue
             tdf = trades_by_tf.get(tf_name)
             if tdf is None or tdf.empty:
                 df.at[idx, "total_trades"] = 0
@@ -215,7 +220,13 @@ class TodayFilterMixin:
         # positive-PnL rows within the same rankable tier.
         min_trades = getattr(config, "min_trades_for_ranking", 5)
         if "total_trades" in df.columns:
-            df["rankable"] = df["total_trades"].fillna(0) >= min_trades
+            if "status" in df.columns:
+                _ok = df["status"].map(
+                    lambda v: pd.notna(v) and is_rankable_status(v)
+                ).astype(bool)
+            else:
+                _ok = pd.Series(True, index=df.index)
+            df["rankable"] = _ok & (df["total_trades"].fillna(0) >= min_trades)
             df["_neg_pnl"] = df["total_pnl"].apply(lambda x: x < 0 if pd.notna(x) else True)
             df = df.sort_values(
                 ["rankable", "_neg_pnl", "win_rate_pct", "total_pnl"],

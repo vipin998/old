@@ -35,9 +35,31 @@ from trading_engine.execution.optimizer import TimeframeOptimizer
 from trading_engine.execution.scan_snapshot import MarketDataSnapshot, SnapshotRepository
 from trading_engine.monitoring.sweep_perf import SweepPerfCollector
 from trading_engine.strategies.factory import StrategyFactory
-from trading_engine.utils.validation import validate_config
+from trading_engine.models.task_status import TaskStatus
+from trading_engine.storage.session import ExportWriteError
+from trading_engine.utils.validation import ValidationIssue, validate_config
 
 _worker_log = logging.getLogger(__name__)
+
+
+def _worker_traceback_id() -> str:
+    return os.urandom(4).hex()
+
+
+def _worker_error_status(exc) -> tuple:
+    """Return (TaskStatus string, error_code) for a worker failure."""
+    text = str(exc)
+    low = text.lower()
+    if isinstance(exc, ExportWriteError):
+        return TaskStatus.EXPORT_FAILED.value, "EXPORT_FAILED"
+    if "[nan-guard] insufficient data" in low or "insufficient data" in low:
+        return TaskStatus.INSUFFICIENT_DATA.value, "INSUFFICIENT_DATA"
+    if isinstance(exc, ValueError) and any(
+        token in low
+        for token in ("invalid preset", "config invalid", "trailing", "trail_after")
+    ):
+        return TaskStatus.CONFIG_INVALID.value, "CONFIG_INVALID"
+    return TaskStatus.COMPUTE_FAILED.value, "COMPUTE_FAILED"
 
 # ---------------------------------------------------------------------------
 # worker-side state (per-process)
@@ -155,6 +177,34 @@ def _feature_cache_for_task(task: PresetTask) -> FeatureCache:
     return cache
 
 
+def _structural_config_errors(cfg) -> list:
+    """Fallback structural config checks for the worker.
+
+    config/schema.json is the canonical validation source, but it is loaded
+    through cached_json which silently yields {} when the file cannot be
+    parsed (e.g. trailing NUL padding after a partial write). Keep the worker
+    honest even then: schema-violating configs must produce the
+    "config validation errors" result instead of a doomed compute. Mirrors
+    the ema period bounds and the fast < slow cross-parameter rule.
+    """
+    errors = []
+    fast = int(getattr(cfg, "ema_fast_period", 0) or 0)
+    slow = int(getattr(cfg, "ema_slow_period", 0) or 0)
+    if fast and fast < 2:
+        errors.append(ValidationIssue(
+            "error", "ema_fast_period",
+            f"'ema_fast_period' value {fast} is below minimum 2"))
+    if slow and slow < 3:
+        errors.append(ValidationIssue(
+            "error", "ema_slow_period",
+            f"'ema_slow_period' value {slow} is below minimum 3"))
+    if fast and slow and fast >= slow:
+        errors.append(ValidationIssue(
+            "error", "ema_fast_lt_ema_slow",
+            f"Fast EMA period ({fast}) must be less than Slow EMA period ({slow})"))
+    return errors
+
+
 def run_preset_worker(task_dict: dict) -> dict:
     """Top-level worker entry point (Windows-spawn importable)."""
     task = PresetTask.from_dict(task_dict)
@@ -162,17 +212,31 @@ def run_preset_worker(task_dict: dict) -> dict:
 
     try:
         snapshot = _load_snapshot_for_task(task)
+    except Exception as exc:  # noqa: BLE001 - worker boundary
+        return PresetComputeResult(
+            preset_key=task.preset_key, label=task.label, error=str(exc),
+            status=TaskStatus.COMPUTE_FAILED.value,
+            error_code="SNAPSHOT_LOAD_FAILED",
+            traceback_id=_worker_traceback_id(),
+        ).to_dict()
+
+    try:
         cfg = build_preset_config(
             task.base_config, task.preset_key, task.label, task.desc,
             task.p_sl, task.p_tp, task.p_rr, task.p_use_atr, task.p_high_wr,
             live_mode=task.live_mode,
         )
-    except Exception as exc:  # noqa: BLE001 - worker boundary
+    except Exception as exc:  # noqa: BLE001 - worker boundary (invalid config)
         return PresetComputeResult(
-            preset_key=task.preset_key, label=task.label, error=str(exc)
+            preset_key=task.preset_key, label=task.label, error=str(exc),
+            status=TaskStatus.CONFIG_INVALID.value,
+            error_code="CONFIG_INVALID",
+            traceback_id=_worker_traceback_id(),
         ).to_dict()
 
     validation = validate_config(cfg)
+    if not validation.has_errors:
+        validation.errors.extend(_structural_config_errors(cfg))
     if validation.has_errors:
         details = "; ".join(
             f"[{e.param}] {e.message}" for e in validation.errors[:10]
@@ -181,6 +245,9 @@ def run_preset_worker(task_dict: dict) -> dict:
             preset_key=task.preset_key,
             label=task.label,
             error=f"config validation errors ({len(validation.errors)}): {details}",
+            status=TaskStatus.CONFIG_INVALID.value,
+            error_code="CONFIG_INVALID",
+            traceback_id=_worker_traceback_id(),
         ).to_dict()
 
     optimizer = TimeframeOptimizer(SnapshotRepository(snapshot), StrategyFactory())
@@ -199,8 +266,11 @@ def run_preset_worker(task_dict: dict) -> dict:
                 export_mode=_WORKER_SETTINGS.export_mode,
             )
     except Exception as exc:  # noqa: BLE001 - worker boundary
+        status, code = _worker_error_status(exc)
         return PresetComputeResult(
-            preset_key=task.preset_key, label=task.label, error=str(exc)
+            preset_key=task.preset_key, label=task.label, error=str(exc),
+            status=status, error_code=code,
+            traceback_id=_worker_traceback_id(),
         ).to_dict()
 
     timings = perf.summary()

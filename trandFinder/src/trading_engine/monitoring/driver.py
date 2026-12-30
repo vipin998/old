@@ -24,14 +24,25 @@ _driver_log = logging.getLogger(__name__)
 
 
 class LiveFeedDriver:
-    """Drive the live WebSocket feed through the backtest loop."""
+    """Drive the live WebSocket feed through the backtest loop.
 
-    def __init__(self, client, builder, store, deadline=None, logger=None):
+    Section 18 opt-in: with ``runtime`` supplied, every drained tick passes
+    the runtime's exchange-time guard BEFORE reaching the store/builder
+    (invalid ticks are dropped there, never silently forwarded), finalized
+    bars + the forming bar are reported through ``runtime.on_poll``, and the
+    deadline honours the injected session ``clock``.  Without a runtime the
+    legacy behaviour is byte-for-byte unchanged.
+    """
+
+    def __init__(self, client, builder, store, deadline=None, logger=None,
+                 runtime=None, clock=None):
         self._client = client
         self._builder = builder
         self._store = store
         self._deadline = deadline
         self._logger = logger
+        self._runtime = runtime
+        self._clock = clock
         self._last_seen_count = 0
 
     @property
@@ -51,11 +62,24 @@ class LiveFeedDriver:
         _driver_log.debug("[driver] starting feed client")
         self._client.start()
 
+    def _tick_forwarded(self, tick) -> bool:
+        """Section-18 gate: an invalid-exchange-time tick is dropped BEFORE
+        the shared store/builder; without a runtime every tick is forwarded
+        (legacy behaviour)."""
+        if self._runtime is None:
+            return True
+        decision = self._runtime.accept_tick(tick)
+        return bool(getattr(decision, "accepted", False))
+
     def poll(self) -> List[dict]:
         ticks = self._client.drain()
         if ticks:
             _driver_log.debug("[driver] poll: drained %d tick(s)", len(ticks))
         for tick in ticks:
+            if not self._tick_forwarded(tick):
+                _driver_log.debug("[driver] poll: dropped invalid tick %s",
+                                  getattr(tick, "exchange_ts", "?"))
+                continue
             self._store.append_tick(tick)
             self._builder.on_tick(tick)
         self._builder.flush_expired()
@@ -64,10 +88,22 @@ class LiveFeedDriver:
         self._last_seen_count = self._store.live_bar_count()
         if new_bars:
             _driver_log.debug("[driver] poll: %d new finalized bar(s)", len(new_bars))
+
+        if self._runtime is not None:
+            forming = None
+            try:
+                forming = self._builder.forming_bar()
+            except Exception:
+                forming = None
+            self._runtime.on_poll(new_bars, forming_bar=forming)
         return new_bars
 
     def deadline_reached(self) -> bool:
-        return self._deadline is not None and ist_now() >= self._deadline
+        if self._deadline is None:
+            return False
+        if self._clock is not None:
+            return self._clock.now() >= self._deadline
+        return ist_now() >= self._deadline
 
     def now_marker(self):
         return time.monotonic()

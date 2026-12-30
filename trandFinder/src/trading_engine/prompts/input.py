@@ -476,12 +476,21 @@ class InputHandler:
             "trail_distance_pct": 0.3,
         }
         if trail_stop_enabled:
+            from trading_engine.utils.guards import parse_trail_after, parse_trailing_pct
             trail_after = input('  Activate trail after profit % default 0.5: ').strip()
             if trail_after:
-                trailing_stop["trail_after_profit_pct"] = float(trail_after)
+                try:
+                    trailing_stop["trail_after_profit_pct"] = parse_trail_after(trail_after, default=0.5)
+                except ValueError as exc:
+                    print(f"    Invalid value ({exc}); using default 0.5")
             trail_dist = input('  Trail distance % default 0.3: ').strip()
             if trail_dist:
-                trailing_stop["trail_distance_pct"] = float(trail_dist)
+                try:
+                    trailing_stop["trail_distance_pct"] = parse_trailing_pct(
+                        trail_dist, field="trail_distance_pct", default=0.3
+                    )
+                except ValueError as exc:
+                    print(f"    Invalid value ({exc}); using default 0.3")
 
         # Breakeven stop
         be_enabled = input('Enable breakeven stop? [y/N]: ').strip().lower() == 'y'

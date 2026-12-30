@@ -284,3 +284,42 @@ def test_evaluate_preset_fresh_state(engine) -> None:
     first = engine.evaluate_preset(df_a, "a", "A")
     second = engine.evaluate_preset(df_a, "a", "A")
     assert first == second  # deterministic, no state leak
+
+def test_trade_count_constants_env_overridable(monkeypatch) -> None:
+    """STABILITY_* trade-count constants honor env vars at import time."""
+    import importlib
+
+    import trading_engine.stability.engine as se
+
+    monkeypatch.setenv("STABILITY_MIN_TRADES_ACTIVATE", "1")
+    monkeypatch.setenv("STABILITY_MIN_TRADES_FOR_METRICS", "1")
+    monkeypatch.setenv("STABILITY_ROLLING_SHORT", "3")
+    monkeypatch.setenv("STABILITY_MAX_ALLOWED_LOSS_STREAK", "9")
+    se = importlib.reload(se)
+    try:
+        assert se.STABILITY_MIN_TRADES_ACTIVATE == 1
+        assert se.STABILITY_MIN_TRADES_FOR_METRICS == 1
+        assert se.ROLLING_SHORT == 3
+        assert se.MAX_ALLOWED_LOSS_STREAK == 9
+    finally:
+        for var in ("STABILITY_MIN_TRADES_ACTIVATE", "STABILITY_MIN_TRADES_FOR_METRICS",
+                    "STABILITY_ROLLING_SHORT", "STABILITY_MAX_ALLOWED_LOSS_STREAK"):
+            monkeypatch.delenv(var, raising=False)
+        importlib.reload(se)  # restore production defaults for other tests
+
+
+def test_trade_count_constants_defaults_without_env(monkeypatch) -> None:
+    import importlib
+
+    import trading_engine.stability.engine as se
+
+    for var in ("STABILITY_MIN_TRADES_ACTIVATE", "STABILITY_MIN_TRADES_FOR_METRICS",
+                "STABILITY_ROLLING_SHORT", "STABILITY_MAX_ALLOWED_LOSS_STREAK",
+                "STABILITY_MIN_TRADES_OBSERVE"):
+        monkeypatch.delenv(var, raising=False)
+    se = importlib.reload(se)
+    assert se.STABILITY_MIN_TRADES_OBSERVE == 1
+    assert se.STABILITY_MIN_TRADES_ACTIVATE == 1  # user-tuned live default
+    assert se.STABILITY_MIN_TRADES_FOR_METRICS == 1
+    assert se.ROLLING_SHORT == 3  # user-tuned live default
+    assert se.MAX_ALLOWED_LOSS_STREAK == 5

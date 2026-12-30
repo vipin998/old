@@ -24,6 +24,21 @@ def test_invalid_preset_rejected() -> None:
     assert hasattr(result, "warnings")
 
 
+def test_keep_last_runs_pruning_disabled_by_default() -> None:
+    cfg = BacktestConfig(symbol="NIFTY", start_date="2026-01-01", end_date="2026-01-31")
+    assert cfg.live_feed_keep_last_runs == 0  # 0 = keep every run folder
+
+
+def test_keep_last_runs_env_override(monkeypatch) -> None:
+    from trading_engine.market_data.live_repository import apply_live_feed_env_overrides
+
+    cfg = BacktestConfig(symbol="NIFTY", start_date="2026-01-01", end_date="2026-01-31")
+    monkeypatch.setenv("LIVE_FEED_KEEP_LAST_RUNS", "7")
+    assert apply_live_feed_env_overrides(cfg).live_feed_keep_last_runs == 7
+    monkeypatch.setenv("LIVE_FEED_KEEP_LAST_RUNS", "0")
+    assert apply_live_feed_env_overrides(cfg).live_feed_keep_last_runs == 0
+
+
 TOML_TEMPLATE = """
 [live]
 symbol = "NIFTY"

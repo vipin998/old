@@ -106,6 +106,99 @@ def test_live_slope_accel_env_lookback(monkeypatch) -> None:
     assert out.slope_acceleration_lookback == 3
 
 
+def test_live_sideways_filter_relaxed_by_default(monkeypatch) -> None:
+    monkeypatch.delenv("LIVE_SIDEWAYS_FILTER", raising=False)
+    out = apply_preset_feature_overrides(_base(), "11", live=True)
+    assert out.avoid_sideways_market is False
+
+
+def test_live_sideways_filter_can_be_re_enabled(monkeypatch) -> None:
+    monkeypatch.setenv("LIVE_SIDEWAYS_FILTER", "1")
+    out = apply_preset_feature_overrides(_base(), "11", live=True)
+    assert out.avoid_sideways_market is True
+
+
+def test_non_live_keeps_sideways_default() -> None:
+    out = apply_preset_feature_overrides(_base(), "11", live=False)
+    assert out.avoid_sideways_market is True
+
+
+@pytest.mark.parametrize("key", ["3", "7", "10", "14", "16", "19", "22", "27"])
+def test_live_scalp_presets_scoped_to_fast_tfs(key) -> None:
+    out = apply_preset_feature_overrides(_base(), key, live=True)
+    assert out.selected_timeframes == [
+        TimeFrame.M1, TimeFrame.M2, TimeFrame.M3, TimeFrame.M5,
+    ]
+
+
+def test_live_non_scalp_presets_keep_tf_scope() -> None:
+    cfg = _base(selected_timeframes=[TimeFrame.M2, TimeFrame.M10])
+    out = apply_preset_feature_overrides(cfg, "11", live=True)
+    assert out.selected_timeframes == [TimeFrame.M2, TimeFrame.M10]
+
+
+def test_live_ema_alignment_on_by_default(monkeypatch) -> None:
+    monkeypatch.delenv("LIVE_EMA_ALIGNMENT", raising=False)
+    out = apply_preset_feature_overrides(_base(), "11", live=True)
+    assert out.require_ema_alignment is True
+
+
+def test_live_ema_alignment_can_be_disabled(monkeypatch) -> None:
+    monkeypatch.setenv("LIVE_EMA_ALIGNMENT", "0")
+    out = apply_preset_feature_overrides(_base(), "11", live=True)
+    assert out.require_ema_alignment is False
+
+
+def test_live_min_trades_for_ranking_env_override(monkeypatch) -> None:
+    monkeypatch.setenv("LIVE_MIN_TRADES_FOR_RANKING", "1")
+    out = apply_preset_feature_overrides(_base(min_trades_for_ranking=5), "11", live=True)
+    assert out.min_trades_for_ranking == 1
+
+
+def test_live_min_trades_for_ranking_keeps_config_default(monkeypatch) -> None:
+    monkeypatch.delenv("LIVE_MIN_TRADES_FOR_RANKING", raising=False)
+    out = apply_preset_feature_overrides(_base(min_trades_for_ranking=5), "11", live=True)
+    assert out.min_trades_for_ranking == 5
+
+
+def test_live_regime_threshold_env_overrides(monkeypatch) -> None:
+    monkeypatch.setenv("LIVE_REGIME_ADX_TREND_MIN", "12.0")
+    monkeypatch.setenv("LIVE_REGIME_DI_SPREAD_MIN", "0.02")
+    out = apply_preset_feature_overrides(_base(), "11", live=True)
+    assert out.regime_adx_trend_min == pytest.approx(12.0)
+    assert out.regime_di_spread_min == pytest.approx(0.02)
+
+
+def test_live_regime_thresholds_keep_config_defaults(monkeypatch) -> None:
+    monkeypatch.delenv("LIVE_REGIME_ADX_TREND_MIN", raising=False)
+    monkeypatch.delenv("LIVE_REGIME_DI_SPREAD_MIN", raising=False)
+    cfg = _base(regime_adx_trend_min=22.0, regime_di_spread_min=0.05)
+    out = apply_preset_feature_overrides(cfg, "11", live=True)
+    assert out.regime_adx_trend_min == pytest.approx(22.0)
+    assert out.regime_di_spread_min == pytest.approx(0.05)
+
+
+@pytest.mark.parametrize("key", ["3", "7", "10", "14", "16", "19", "22", "27"])
+def test_live_scalp_presets_get_relaxed_tf_suitability(key, monkeypatch) -> None:
+    monkeypatch.delenv("LIVE_TF_MIN_TP_SL", raising=False)
+    out = apply_preset_feature_overrides(_base(), key, live=True)
+    # Post-floor TP/SL for these presets is 1.25-1.43; the 1.2 floor lets
+    # them run on sub-10min TFs instead of being skipped everywhere.
+    assert out.tf_suitability_min_tp_sl_ratio == pytest.approx(1.2)
+
+
+def test_live_non_scalp_presets_keep_tf_suitability_default(monkeypatch) -> None:
+    monkeypatch.delenv("LIVE_TF_MIN_TP_SL", raising=False)
+    out = apply_preset_feature_overrides(_base(), "11", live=True)
+    assert out.tf_suitability_min_tp_sl_ratio == pytest.approx(1.5)
+
+
+def test_live_tf_min_tp_sl_env_override(monkeypatch) -> None:
+    monkeypatch.setenv("LIVE_TF_MIN_TP_SL", "1.1")
+    out = apply_preset_feature_overrides(_base(), "7", live=True)
+    assert out.tf_suitability_min_tp_sl_ratio == pytest.approx(1.1)
+
+
 def test_non_live_keeps_volume_and_accel(monkeypatch) -> None:
     monkeypatch.delenv("LIVE_VOLUME_FILTER", raising=False)
     monkeypatch.delenv("LIVE_SLOPE_ACCEL_LOOKBACK", raising=False)

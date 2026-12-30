@@ -174,5 +174,5 @@ class SignalTablesMixin:
             write_csv_with_metadata(path, df, add_metadata=False)
             return
 
-        df.to_csv(path, index=False)
+        write_csv_with_metadata(path, df, add_metadata=False)
 

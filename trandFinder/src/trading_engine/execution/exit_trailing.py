@@ -9,6 +9,7 @@ import logging
 import numpy as np
 from .backtest_math import _crossed_above, _crossed_below, _safe_round
 from trading_engine.models import Trade, TradeType
+from trading_engine.utils.guards import parse_trail_after, parse_trailing_pct
 
 _log = logging.getLogger(__name__)
 
@@ -67,8 +68,18 @@ class ExitTrailingMixin:
         be = getattr(config, "breakeven_stop", {})
         if not be or not be.get("enabled", False):
             return
-        trigger_pct = float(be.get("breakeven_trigger_pct", 0.5))
-        buffer_pct = float(be.get("breakeven_buffer_pct", 0.1))
+        try:
+            trigger_pct = parse_trailing_pct(
+                be.get("breakeven_trigger_pct", 0.5),
+                field="breakeven_stop.breakeven_trigger_pct", default=0.5,
+            )
+            buffer_pct = parse_trailing_pct(
+                be.get("breakeven_buffer_pct", 0.1),
+                field="breakeven_stop.breakeven_buffer_pct", default=0.1,
+            )
+        except (TypeError, ValueError) as exc:
+            _log.error("[trail] invalid breakeven config (skipped): %s", exc)
+            return
 
         if trade.trade_type == TradeType.BUY:
             if trade.target is not None and trade.target > trade.entry_price:
@@ -190,8 +201,17 @@ class ExitTrailingMixin:
         if not trade.trailing_stop_enabled:
             return False
         entry = trade.entry_price
-        trail_after = trade.trail_stop_after_profit_pct
-        trail_dist = trade.trail_stop_distance_pct
+        try:
+            trail_after = parse_trail_after(trade.trail_stop_after_profit_pct, default=0.0)
+            trail_dist = parse_trailing_pct(
+                trade.trail_stop_distance_pct,
+                field="trail_stop_distance_pct", default=0.0,
+            )
+        except (TypeError, ValueError) as exc:
+            _log.error(
+                "[trail] invalid trailing stop threshold (skipped): %s", exc
+            )
+            return False
 
         if trade.trade_type == TradeType.BUY:
             best = trade.highest_price_since_entry

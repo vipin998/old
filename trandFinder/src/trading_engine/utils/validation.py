@@ -61,6 +61,13 @@ def validate_config(config, strict_mode: bool = False, schema_path: Optional[str
 
     _validate_field_ranges(config, schema, result, strict_mode)
     _validate_cross_parameter_rules(config, schema, result, strict_mode)
+    try:
+        from .guards import validate_trailing_config
+
+        for trailing_err in validate_trailing_config(config):
+            result.add(_ERROR, "trailing_config", trailing_err)
+    except Exception as exc:  # defensive: validation itself must not crash
+        result.add(_ERROR, "trailing_config", f"trailing config validation failed: {exc}")
 
     if strict_mode and result.has_warnings:
         for w in result.warnings:
@@ -347,6 +354,25 @@ def validate_presets(schema_path: Optional[str] = None) -> Tuple[List[dict], Lis
             errors.append({"preset": key, "label": label, "param": e.param, "message": e.message})
         for w in result.warnings:
             warnings.append({"preset": key, "label": label, "param": w.param, "message": w.message})
+
+        # Validate the live envelope too: the env/JSON/trailing overrides are
+        # applied at the config boundary and must pass the same typed checks
+        # for every preset before workers are scheduled.
+        try:
+            from trading_engine.risk.presets import apply_preset_feature_overrides
+            from trading_engine.utils.guards import validate_trailing_config
+
+            live_cfg = apply_preset_feature_overrides(cfg, key, live=True)
+            for trailing_err in validate_trailing_config(live_cfg):
+                errors.append({
+                    "preset": key, "label": label, "param": "trailing_config",
+                    "message": f"[live] {trailing_err}",
+                })
+        except Exception as exc:
+            errors.append({
+                "preset": key, "label": label, "param": "trailing_config",
+                "message": f"[live] invalid preset override: {exc}",
+            })
 
     return errors, warnings
 

@@ -35,6 +35,32 @@ class IndicatorEngine:
     """EMA/ATR/slope computation - classic EWM path or indicator DAG."""
 
     @staticmethod
+    def _add_candle_angle(df, config):
+        """Candle-angle quality columns (batch path).
+
+        Computed after EMA/ATR exist; the DAG path computes these inside
+        ``compute_indicators_dag`` instead so this helper is only used for
+        the classic path and for DAG shared-cache hits (whose cached payload
+        stores indicator columns only).
+        """
+        if not bool(getattr(config, "candle_angle_enabled", True)):
+            return df
+        from ..indicators.dag import (
+            _compute_candle_angle_atr_deg,
+            _compute_candle_angle_outlier,
+            _compute_candle_body_atr_ratio,
+            log_candle_events,
+            validate_candle_angle_inputs,
+        )
+
+        validate_candle_angle_inputs(df, config, ignore_first_bar=True)
+        df["candle_body_atr_ratio"] = _compute_candle_body_atr_ratio(df, config)
+        df["candle_angle_outlier"] = _compute_candle_angle_outlier(df, config)
+        df["candle_angle_atr_deg"] = _compute_candle_angle_atr_deg(df, config)
+        log_candle_events(df, config)
+        return df
+
+    @staticmethod
     def compute(df, config, tf_name, fast, slow, atr_period):
         """Add ema_fast/ema_slow/slopes/atr columns to df (in place) and
         return df. The classic path supports the opt-in cross-preset cache
@@ -62,12 +88,18 @@ class IndicatorEngine:
                 if use_dag:
                     from ..indicators.dag import INDICATORS
 
-                    for col in INDICATORS:
+                    for col in list(INDICATORS) + [
+                        "candle_body_atr_ratio",
+                        "candle_angle_outlier",
+                        "candle_angle_atr_deg",
+                    ]:
                         if col in cached:
                             df[col] = pd.Series(cached[col], index=df.index)
                 else:
                     for col in ("ema_fast", "ema_slow", "ema_fast_slope_deg",
-                                "ema_slow_slope_deg", "atr"):
+                                "ema_slow_slope_deg", "atr",
+                                "candle_body_atr_ratio", "candle_angle_outlier",
+                                "candle_angle_atr_deg"):
                         if col in cached:
                             df[col] = pd.Series(cached[col], index=df.index)
                 _log.debug("[indicators] shared-cache HIT | tf=%s bars=%d", tf_name, len(df))
@@ -96,7 +128,12 @@ class IndicatorEngine:
             if _shared_store_key is not None and feature_cache is not None:
                 columns = {
                     col: df[col].to_numpy(dtype="float64")
-                    for col in INDICATORS if col in df.columns
+                    for col in list(INDICATORS) + [
+                        "candle_body_atr_ratio",
+                        "candle_angle_outlier",
+                        "candle_angle_atr_deg",
+                    ]
+                    if col in df.columns
                 }
                 feature_cache.set(_shared_store_key, columns)
             return df
@@ -168,6 +205,12 @@ class IndicatorEngine:
             tr = np.maximum(tr1, np.maximum(tr2, tr3))
             df["atr"] = tr.ewm(alpha=1 / atr_period, adjust=False).mean()
 
+            # Candle-angle quality columns derive from the RAW ATR (leading
+            # warm-up NaN intact) BEFORE the nan-guard bfill fabricates a
+            # first-bar ATR - parity with the DAG path, which computes them
+            # inside compute_indicators_dag pre-sanitize.
+            IndicatorEngine._add_candle_angle(df, config)
+
             sanitize_series(df, ["atr"], config)
 
             if _cache_key is not None:
@@ -184,11 +227,18 @@ class IndicatorEngine:
                            tf_name, len(df), len(_INDICATOR_CACHE))
 
         if _shared_store_key is not None and feature_cache is not None:
-            feature_cache.set(_shared_store_key, {
+            columns = {
                 "ema_fast": df["ema_fast"].to_numpy(dtype="float64"),
                 "ema_slow": df["ema_slow"].to_numpy(dtype="float64"),
                 "ema_fast_slope_deg": df["ema_fast_slope_deg"].to_numpy(dtype="float64"),
                 "ema_slow_slope_deg": df["ema_slow_slope_deg"].to_numpy(dtype="float64"),
                 "atr": df["atr"].to_numpy(dtype="float64"),
-            })
+            }
+            if "candle_body_atr_ratio" in df.columns:
+                columns["candle_body_atr_ratio"] = df["candle_body_atr_ratio"].to_numpy(dtype="float64")
+            if "candle_angle_outlier" in df.columns:
+                columns["candle_angle_outlier"] = df["candle_angle_outlier"].to_numpy(dtype=bool)
+            if "candle_angle_atr_deg" in df.columns:
+                columns["candle_angle_atr_deg"] = df["candle_angle_atr_deg"].to_numpy(dtype="float64")
+            feature_cache.set(_shared_store_key, columns)
         return df

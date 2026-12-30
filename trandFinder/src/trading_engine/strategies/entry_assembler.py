@@ -76,6 +76,28 @@ class EntryAssembler:
             if _xs_min > 0:
                 _entry_xlong = _entry_xlong & (df["ema_fast_slope_deg"] >= _xs_min)
                 _entry_xshort = _entry_xshort & (df["ema_fast_slope_deg"] <= -_xs_min)
+            # Candle-body confluence: the crossing candle (or a candle within
+            # crossover_candle_lookback_bars after it) must print a decisive
+            # body in the trade direction. A doji cross defers the entry to
+            # the first qualifying candle inside the lookback; with lookback 0
+            # nothing fires until a qualifying body appears on the cross bar
+            # itself. NaN angles compare False and are never zero-filled.
+            _xc_angle_min = resolve_config_value(
+                config, "crossover_candle_angle_min", 0.0, get_nonnegative_float,
+                float(getattr(config, "crossover_candle_angle_min", 0.0) or 0.0),
+            )
+            if _xc_angle_min > 0 and "candle_angle_atr_deg" in df.columns:
+                _xc_lookback = resolve_config_value(
+                    config, "crossover_candle_lookback_bars", 0,
+                    get_nonnegative_int,
+                    int(getattr(config, "crossover_candle_lookback_bars", 0) or 0),
+                )
+                _body_up = df["candle_angle_atr_deg"] >= _xc_angle_min
+                _body_dn = df["candle_angle_atr_deg"] <= -_xc_angle_min
+                _entry_xlong = EntryAssembler._candle_rescue(
+                    _entry_xlong, _body_up, _xc_lookback)
+                _entry_xshort = EntryAssembler._candle_rescue(
+                    _entry_xshort, _body_dn, _xc_lookback)
             long_entry = long_entry | _entry_xlong
             short_entry = short_entry | _entry_xshort
 
@@ -212,12 +234,28 @@ class EntryAssembler:
                 _lead_long = pd.Series(True, index=df.index)
                 _lead_short = pd.Series(True, index=df.index)
 
+            # Candle-body confluence: pattern-free entries additionally print
+            # a decisive body in the trade direction. 0 disables the gate, so
+            # NaN-heavy frames keep the legacy behavior. NaN angles compare
+            # False and are never zero-filled.
+            _pf_angle_min = resolve_config_value(
+                config, "pattern_free_candle_angle_min", 0.0,
+                get_nonnegative_float,
+                float(getattr(config, "pattern_free_candle_angle_min", 0.0) or 0.0),
+            )
+            if _pf_angle_min > 0 and "candle_angle_atr_deg" in df.columns:
+                _body_long = df["candle_angle_atr_deg"] >= _pf_angle_min
+                _body_short = df["candle_angle_atr_deg"] <= -_pf_angle_min
+            else:
+                _body_long = pd.Series(True, index=df.index)
+                _body_short = pd.Series(True, index=df.index)
+
             _entry_slong = (
-                up & _strong & _tf_ok & _ext_ok_long & _lead_long
+                up & _strong & _tf_ok & _ext_ok_long & _lead_long & _body_long
                 & bool(getattr(config, "allow_long", True))
             )
             _entry_sshort = (
-                down & _strong & _tf_ok & _ext_ok_short & _lead_short
+                down & _strong & _tf_ok & _ext_ok_short & _lead_short & _body_short
                 & bool(config.allow_short)
             )
             long_entry = long_entry | _entry_slong
@@ -247,6 +285,28 @@ class EntryAssembler:
             "slong": _entry_slong, "sshort": _entry_sshort,
         }
         return EntryAssembler._apply_regime_restrictions(ctx)
+
+    @staticmethod
+    def _candle_rescue(cross: pd.Series, body_ok: pd.Series, lookback: int) -> pd.Series:
+        """Move each True cross to the first bar in [i, i+lookback] whose
+        candle body qualifies (body_ok); crosses with no qualifying candle in
+        the window drop out. Forward-looking only - no negative shifts."""
+        _out = pd.Series(False, index=cross.index)
+        _c = cross.to_numpy()
+        _q = body_ok.to_numpy()
+        _n = len(_c)
+        _e = np.zeros(_n, dtype=bool)
+        for _i in range(_n):
+            if not _c[_i]:
+                continue
+            for _k in range(int(lookback) + 1):
+                if _i + _k >= _n:
+                    break
+                if _q[_i + _k]:
+                    _e[_i + _k] = True
+                    break
+        _out.iloc[:] = _e
+        return _out
 
     @staticmethod
     def _record_veto(ctx, code, blocked_mask=None, conditions=None):

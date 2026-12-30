@@ -45,7 +45,7 @@ class LiveFeedIterationMixin:
         )
         run_dir = os.path.join(session_dir, f"run_{stamp}_{tag}")
         if os.path.isdir(run_dir):
-            run_dir = f"{run_dir}_{iteration}"
+            run_dir = f"{run_dir}_{iteration}_{os.urandom(3).hex()}"
         os.makedirs(run_dir, exist_ok=True)
 
         optimizer = TimeframeOptimizer(repo, self.container.strategy_factory)
@@ -117,11 +117,16 @@ class LiveFeedIterationMixin:
                     )
                     if comparisons:
                         _log.debug("[flow] iteration: reading %s", comparisons[0])
+                    winner = None
                     if comparisons:
                         try:
+                            from trading_engine.engine.winner_selection import (
+                                filter_failed_task_rows,
+                            )
+
                             compare_df = pd.read_csv(comparisons[0], comment="#")
-                            if not compare_df.empty:
-                                # Unified winner selection (single source of truth):
+                            compare_df = filter_failed_task_rows(compare_df)
+                            if not compare_df.empty:                                # Unified winner selection (single source of truth):
                                 # only presets the stability engine did not switch
                                 # OFF are executable, ranked by the canonical order
                                 # (status priority, positive closed pnl, smoothed
@@ -153,24 +158,34 @@ class LiveFeedIterationMixin:
                                     })
                                     # Negative-day guard: when the selected winner is
                                     # net-negative for the day (all-time PF < 1 AND
-                                    # negative closed pnl), publish an exits-only
-                                    # write (partial=True) so the bridge still
-                                    # reacts to closes but never enters new
-                                    # positions off a losing preset. A healthy
-                                    # winner on a later scan flips this back.
-                                    neg_day = False
-                                    try:
-                                        _pfw = float(winner.get("profit_factor", 0) or 0)
-                                        _cp = float(winner.get("total_closed_pnl",
-                                                              winner.get("total_pnl", 0)) or 0)
-                                        neg_day = _pfw < 1.0 and _cp < 0
-                                    except (TypeError, ValueError):
-                                        neg_day = False
+                                    # negative total pnl) or has no closed trades at
+                                    # all, publish an exits-only write (partial=True)
+                                    # so the bridge still reacts to closes but never
+                                    # enters new positions off a losing or untested
+                                    # preset. A healthy winner on a later scan flips
+                                    # this back.
+                                    neg_day = self._winner_negative_day(
+                                        winner.to_dict())
                                     self._write_backtest_execution_state(
                                         run_dir, state_date, config,
                                         winner=winner.to_dict(), state_dir=session_dir,
                                         partial=neg_day,
                                     )
+                        except Exception:
+                            winner = None
+                    if winner is None:
+                        # No comparison file, empty comparison, no ACTIVE
+                        # winner, or all failed tasks: publish an exits-only
+                        # state (NO_VALID_TIMEFRAME) instead of leaving the
+                        # previous state untouched - the bridge keeps closing
+                        # existing positions but never enters new ones off a
+                        # scan that produced no valid timeframe.
+                        try:
+                            self._write_backtest_execution_state(
+                                run_dir, state_date, config, winner=None,
+                                state_dir=session_dir, partial=True,
+                                no_valid_timeframe=True,
+                            )
                         except Exception:
                             pass
                 else:
@@ -279,3 +294,28 @@ class LiveFeedIterationMixin:
                 shutil.rmtree(os.path.join(session_dir, entry), ignore_errors=True)
         except Exception:
             pass
+
+    @staticmethod
+    def _winner_negative_day(winner):
+        """True when the selected winner must be published exits-only.
+
+        A winner is exits-only (partial=True) when it is net-negative for the
+        day (all-time profit factor below 1.0 AND negative total pnl), OR it
+        has no closed trades at all (zero trades = no evidence, never publish
+        an untested preset as an active strategy), OR the required fields are
+        missing (default safe). A malformed profit_factor string with
+        total_trades > 0 is not proof of a negative day: the next scan
+        re-evaluates with fresh numbers.
+        """
+        try:
+            trades = int(float(winner.get("total_trades", 0) or 0))
+        except (TypeError, ValueError):
+            trades = 0
+        if trades <= 0:
+            return True
+        try:
+            pf = float(winner.get("profit_factor", 0) or 0)
+            total_pnl = float(winner.get("total_pnl", 0) or 0)
+        except (TypeError, ValueError):
+            return False
+        return pf < 1.0 and total_pnl < 0

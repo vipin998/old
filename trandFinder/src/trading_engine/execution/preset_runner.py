@@ -13,6 +13,7 @@ compact result DTO.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field, replace
 from typing import Dict, Optional, Tuple
 
@@ -22,9 +23,31 @@ from trading_engine.risk.presets import apply_preset_feature_overrides
 
 __all__ = [
     "build_preset_config",
+    "parse_preset_number",
     "run_preset_compute",
     "PresetComputeResult",
 ]
+
+
+def parse_preset_number(raw, field: str) -> float:
+    """Typed numeric boundary for preset SL/TP/RR values.
+
+    Rejects booleans, non-numeric strings, NaN and +/-infinity with a
+    ``CONFIG_INVALID``-class error before any strategy/backtest work starts.
+    """
+    if isinstance(raw, bool):
+        raise ValueError(f"invalid preset config: {field} must be numeric (got bool)")
+    try:
+        value = float(raw.strip()) if isinstance(raw, str) else float(raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"invalid preset config: {field}={raw!r} is not numeric"
+        ) from exc
+    if not math.isfinite(value):
+        raise ValueError(
+            f"invalid preset config: {field}={raw!r} must be finite"
+        )
+    return value
 
 
 def build_preset_config(
@@ -43,9 +66,9 @@ def build_preset_config(
     cfg = replace(
         base_config,
         use_atr_sl_tp=bool(p_use_atr),
-        atr_sl_mult=float(p_sl),
-        atr_tp_mult=float(p_tp),
-        risk_reward_ratio=float(p_rr),
+        atr_sl_mult=parse_preset_number(p_sl, "p_sl"),
+        atr_tp_mult=parse_preset_number(p_tp, "p_tp"),
+        risk_reward_ratio=parse_preset_number(p_rr, "p_rr"),
         high_winrate_mode=bool(p_high_wr),
     )
     return apply_preset_feature_overrides(cfg, key, live=live_mode)
@@ -92,6 +115,11 @@ class PresetComputeResult:
     trades_by_tf: Dict[str, pd.DataFrame] = field(default_factory=dict)
     error: str = ""
     timings: Dict[str, object] = field(default_factory=dict)
+    # Typed failure outcome (contract §7). Defaults keep legacy payloads
+    # (workers from an older revision) readable.
+    status: str = "OK"
+    error_code: str = ""
+    traceback_id: str = ""
 
     def to_dict(self) -> dict:
         return {
@@ -102,6 +130,9 @@ class PresetComputeResult:
             "trades_by_tf": dict(self.trades_by_tf),
             "error": self.error,
             "timings": dict(self.timings),
+            "status": self.status,
+            "error_code": self.error_code,
+            "traceback_id": self.traceback_id,
         }
 
     @classmethod
@@ -114,4 +145,7 @@ class PresetComputeResult:
             trades_by_tf=dict(data.get("trades_by_tf") or {}),
             error=str(data.get("error", "") or ""),
             timings=dict(data.get("timings") or {}),
+            status=str(data.get("status", "OK") or "OK"),
+            error_code=str(data.get("error_code", "") or ""),
+            traceback_id=str(data.get("traceback_id", "") or ""),
         )

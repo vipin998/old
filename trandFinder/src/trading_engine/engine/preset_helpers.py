@@ -13,7 +13,15 @@ from datetime import datetime, timedelta
 import pandas as pd
 from trading_engine.execution.analyzer import safe_div
 from trading_engine.execution.optimizer import TimeframeOptimizer
-from trading_engine.models import TimeFrame
+from trading_engine.models import TaskStatus, TimeFrame
+from trading_engine.models.task_status import (
+    FAILED_STATUSES,
+    SWEEP_STATUS_NO_VALID_TIMEFRAME,
+    SWEEP_STATUS_OK,
+    is_failed_status,
+    normalize_task_status,
+    summarize_summary_statuses,
+)
 from trading_engine.risk.presets import RR_PRESETS, apply_preset_feature_overrides
 from trading_engine.stability.engine import PF_CAP, rank_comparison_df
 from trading_engine.storage.session import archive_old_sessions, build_output_dir, init_session, print_session_info, write_csv_with_metadata
@@ -26,6 +34,90 @@ _log = logging.getLogger(__name__)
 
 
 class PresetHelpersMixin:
+    @staticmethod
+    def _failure_status_value(status) -> str:
+        """Canonical TaskStatus string for a failure record."""
+        raw = getattr(status, "value", status)
+        text = str(raw or "").strip().upper()
+        if text in FAILED_STATUSES:
+            return text
+        mapped = normalize_task_status(text, default="")
+        if mapped in FAILED_STATUSES:
+            return mapped
+        return TaskStatus.COMPUTE_FAILED.value
+
+    def _record_preset_failure(self, key, label, desc, status, error,
+                               export_dir, results, *, error_code="",
+                               traceback_id="", failed_timeframes=None,
+                               outcome=SWEEP_STATUS_NO_VALID_TIMEFRAME):
+        """Append a typed failed-preset row (never rankable) to results."""
+        status_value = self._failure_status_value(status)
+        failed_tfs = list(failed_timeframes or [])
+        row = {
+            "preset": str(key),
+            "label": label,
+            "best_tf": "",
+            "win_rate_pct": 0.0,
+            "total_trades": 0,
+            "total_pnl": 0.0,
+            "total_closed_pnl": 0.0,
+            "profit_factor": 0.0,
+            "export_dir": export_dir or "",
+            "_stability_metrics": {},
+            "_history_metrics": {},
+            "_has_open_positions": False,
+            "open_positions": 0,
+            "open_unrealized_pnl": 0.0,
+            "task_status": status_value,
+            "task_outcome": str(outcome or status_value),
+            "error_code": str(error_code or status_value),
+            "error": str(error or ""),
+            "traceback_id": str(traceback_id or ""),
+            "failed": True,
+            "partial": False,
+            "failed_timeframes": "|".join(str(t) for t in failed_tfs),
+            "missing_timeframes": "|".join(str(t) for t in failed_tfs),
+        }
+        results.append(row)
+        _log.warning(
+            "[flow] sweep: preset %s FAILED [%s] outcome=%s error=%s",
+            key, status_value, row["task_outcome"], row["error"],
+        )
+        return row
+
+    @staticmethod
+    def _summary_failure_details(summary_df):
+        """Extract failed timeframe names / representative status from a
+        summary frame."""
+        outcome = summarize_summary_statuses(summary_df)
+        rows = []
+        if summary_df is not None and not getattr(summary_df, "empty", True):
+            try:
+                rows = summary_df.to_dict("records")
+            except Exception:
+                rows = list(summary_df)
+        failed_statuses = []
+        for r in rows:
+            if not hasattr(r, "get"):
+                continue
+            st = normalize_task_status(r.get("status"), default="")
+            if st in FAILED_STATUSES:
+                failed_statuses.append(st)
+        if failed_statuses:
+            rep = next(
+                (s for s in failed_statuses
+                 if s != TaskStatus.INSUFFICIENT_DATA.value),
+                failed_statuses[0],
+            )
+        else:
+            rep = TaskStatus.COMPUTE_FAILED.value
+        error_code = ""
+        for r in rows:
+            if hasattr(r, "get") and r.get("error_code"):
+                error_code = str(r.get("error_code"))
+                break
+        return outcome, rep, error_code
+
     def _preset_cfg_and_alias(self, base_config, preset_items, skip_presets, live_mode):
         # ---- Live clone detection (fix: duplicate presets after the stop floor) ----
         # The live stop floor widens sub-floor stops and scales targets
@@ -36,6 +128,8 @@ class PresetHelpersMixin:
         _clone_of = {}
         if live_mode:
             from dataclasses import replace as _dreplace
+            from trading_engine.execution.preset_runner import parse_preset_number
+
             _seen_cfg = {}
             for _k, (_label, _desc, _sl, _tp, _rr, _uatr, _hwr) in preset_items:
                 if _k == "6" or _k in skip_presets:
@@ -43,9 +137,9 @@ class PresetHelpersMixin:
                 try:
                     _probe = replace(base_config,
                         use_atr_sl_tp=bool(_uatr),
-                        atr_sl_mult=float(_sl),
-                        atr_tp_mult=float(_tp),
-                        risk_reward_ratio=float(_rr),
+                        atr_sl_mult=parse_preset_number(_sl, "p_sl"),
+                        atr_tp_mult=parse_preset_number(_tp, "p_tp"),
+                        risk_reward_ratio=parse_preset_number(_rr, "p_rr"),
                         high_winrate_mode=bool(_hwr))
                     _probe = apply_preset_feature_overrides(_probe, _k, live=True)
                     try:
@@ -92,27 +186,54 @@ class PresetHelpersMixin:
             run_preset_compute,
         )
 
-        cfg = build_preset_config(
-            base_config, key, label, desc, p_sl, p_tp, p_rr, p_use_atr,
-            p_high_wr, live_mode,
-        )
-
-        preset_result = validate_config(cfg)
-        if preset_result.has_errors:
-            _log.debug(
-                "[flow] sweep: preset %s SKIPPED - config errors=%d", key,
-                len(preset_result.errors),
-            )
-            print(f"  SKIP Preset [{key}] {label} -- config validation errors:")
-            for e in preset_result.errors:
-                print(f"    X [{e.param}] {e.message}")
-            return None
-
         safe_label = label.replace(' ', '_').replace('(', '').replace(')', '')
         for _ch in [':', '/', '\\', '*', '?', '"', '<', '>', '|']:
             safe_label = safe_label.replace(_ch, '-')
         tag = f"preset{key}_{safe_label}"
         export_dir = os.path.join(base_dir, tag if not live_mode else f"live_{self._date_str()}_{tag}")
+
+        try:
+            cfg = build_preset_config(
+                base_config, key, label, desc, p_sl, p_tp, p_rr, p_use_atr,
+                p_high_wr, live_mode,
+            )
+        except Exception as exc:  # noqa: BLE001 - invalid preset boundary
+            print(f"  SKIP Preset [{key}] {label} -- config invalid: {exc}")
+            self._record_preset_failure(
+                key, label, desc, TaskStatus.CONFIG_INVALID, str(exc),
+                export_dir, results, error_code="CONFIG_INVALID",
+            )
+            return None
+
+        preset_result = validate_config(cfg)
+        if preset_result.has_errors:
+            details = "; ".join(
+                f"[{e.param}] {e.message}" for e in preset_result.errors[:10]
+            )
+            _log.warning(
+                "[flow] sweep: preset %s CONFIG_INVALID - config errors=%d: %s",
+                key, len(preset_result.errors), details,
+            )
+            print(f"  SKIP Preset [{key}] {label} -- config validation errors:")
+            for e in preset_result.errors:
+                print(f"    X [{e.param}] {e.message}")
+            self._record_preset_failure(
+                key, label, desc, TaskStatus.CONFIG_INVALID,
+                f"config validation errors ({len(preset_result.errors)}): {details}",
+                export_dir, results, error_code="CONFIG_INVALID",
+            )
+            return None
+
+        # Create the run/preset directory before any compute/parallel work.
+        try:
+            os.makedirs(export_dir, exist_ok=True)
+        except OSError as exc:
+            self._record_preset_failure(
+                key, label, desc, TaskStatus.EXPORT_FAILED,
+                f"cannot create export dir: {exc}", export_dir, results,
+                error_code="EXPORT_DIR_CREATE_FAILED",
+            )
+            return None
 
         print()
         print("=" * 80)
@@ -146,17 +267,52 @@ class PresetHelpersMixin:
                         export_mode=(export_policy.mode if export_policy is not None else None),
                     )
                 except Exception as e:
-                    _log.debug("[flow] sweep: preset %s optimize FAILED: %s", key, e)
+                    from trading_engine.execution.optimizer_tf import (
+                        _classify_tf_exception,
+                        _new_traceback_id,
+                    )
+
+                    status, code = _classify_tf_exception(e)
+                    tb_id = _new_traceback_id()
+                    _log.warning(
+                        "[flow] sweep: preset %s optimize FAILED [%s] tb=%s: %s",
+                        key, getattr(status, "value", status), tb_id, e,
+                    )
                     print(f"  ERROR preset [{key}]: {e}")
+                    self._record_preset_failure(
+                        key, label, desc, status, str(e), export_dir, results,
+                        error_code=code, traceback_id=tb_id,
+                        outcome=getattr(status, "value", str(status)),
+                    )
                     return None
         else:
             # Parallel path: consume the worker's compute result.
             if compute_result.error:
-                _log.debug(
-                    "[flow] sweep: preset %s optimize FAILED: %s",
-                    key, compute_result.error,
+                from trading_engine.execution.optimizer_tf import (
+                    _new_traceback_id,
+                )
+
+                raw_status = str(
+                    getattr(compute_result, "status", "") or ""
+                ).strip().upper()
+                if raw_status in FAILED_STATUSES:
+                    status_value = raw_status
+                else:
+                    status_value = TaskStatus.COMPUTE_FAILED.value
+                _log.warning(
+                    "[flow] sweep: preset %s optimize FAILED [%s]: %s",
+                    key, status_value, compute_result.error,
                 )
                 print(f"  ERROR preset [{key}]: {compute_result.error}")
+                self._record_preset_failure(
+                    key, label, desc, status_value, compute_result.error,
+                    export_dir, results,
+                    error_code=(getattr(compute_result, "error_code", "")
+                                or status_value),
+                    traceback_id=(getattr(compute_result, "traceback_id", "")
+                                  or _new_traceback_id()),
+                    outcome=status_value,
+                )
                 return None
             summary_df = compute_result.summary_df
             top10 = compute_result.top10
@@ -168,7 +324,7 @@ class PresetHelpersMixin:
             key, label, cfg, export_dir, summary_df, top10, trades_by_tf,
             optimizer, base_config, live_mode, per_day_date, stable_key,
             state_dir, base_dir, per_scan_side_effects, results,
-            open_positions_all, perf=perf,
+            open_positions_all, perf=perf, desc=desc,
         )
 
     def _postprocess_preset_row(self, key, label, cfg, export_dir,
@@ -176,7 +332,7 @@ class PresetHelpersMixin:
                                 base_config, live_mode, per_day_date,
                                 stable_key, state_dir, base_dir,
                                 per_scan_side_effects, results,
-                                open_positions_all, *, perf=None):
+                                open_positions_all, *, perf=None, desc=""):
         if perf is not None and perf.enabled:
             timer = perf.stage(f"preset:{key}:postprocess")
         else:
@@ -222,7 +378,42 @@ class PresetHelpersMixin:
             self._print_and_save(optimizer, export_dir, summary_df, top10, trades_by_tf, cfg)
 
             best = optimizer.best(summary_df, cfg)
+            if not best:
+                # All timeframes failed/insufficient (or exported incompletely):
+                # record a typed failure row instead of silently omitting the
+                # preset or treating it as a valid zero-trade result.
+                outcome, rep_status, error_code = self._summary_failure_details(
+                    summary_df
+                )
+                failed_tfs = list(outcome.get("failed_timeframes") or [])
+                reason = (
+                    f"no valid timeframe (outcome={outcome.get('status')}; "
+                    f"failed={','.join(failed_tfs) or 'none'})"
+                )
+                self._record_preset_failure(
+                    key, label, desc, rep_status, reason, export_dir, results,
+                    error_code=error_code or "NO_VALID_TIMEFRAME",
+                    failed_timeframes=failed_tfs,
+                    outcome=outcome.get("status", SWEEP_STATUS_NO_VALID_TIMEFRAME),
+                )
+                return None
             if best:
+                outcome = summarize_summary_statuses(summary_df)
+                partial_preset = outcome.get("status") != SWEEP_STATUS_OK
+                failed_tfs = [
+                    str(t) for t in (outcome.get("failed_timeframes") or [])
+                ]
+                tf_statuses = []
+                if summary_df is not None and not getattr(summary_df, "empty", True):
+                    try:
+                        for _r in summary_df.to_dict("records"):
+                            tf_statuses.append({
+                                "timeframe": str(_r.get("timeframe", "") or ""),
+                                "status": str(_r.get("status", "") or ""),
+                                "error_code": str(_r.get("error_code", "") or ""),
+                            })
+                    except Exception:
+                        tf_statuses = []
                 best_tf = best.get("timeframe")
                 closed_df = self._closed_trades_df(trades_by_tf, timeframe=best_tf)
                 if closed_df.empty:
@@ -292,6 +483,16 @@ class PresetHelpersMixin:
                     "_has_open_positions": open_positions_count > 0,
                     "open_positions": open_positions_count,
                     "open_unrealized_pnl": round(open_unrealized_pnl, 2),
+                    "task_status": TaskStatus.OK.value,
+                    "task_outcome": outcome.get("status", SWEEP_STATUS_OK),
+                    "partial": bool(partial_preset),
+                    "failed": False,
+                    "failed_timeframes": "|".join(failed_tfs),
+                    "missing_timeframes": "|".join(failed_tfs),
+                    "timeframe_statuses": json.dumps(tf_statuses),
+                    "error_code": "",
+                    "error": "",
+                    "traceback_id": "",
                 }
                 results.append(row)
 

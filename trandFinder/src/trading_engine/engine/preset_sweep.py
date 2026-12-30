@@ -23,7 +23,7 @@ from trading_engine.execution.preset_worker import (
 from trading_engine.execution.preset_runner import PresetComputeResult
 from trading_engine.execution.scan_snapshot import SnapshotManager
 from trading_engine.execution.export_policy import ExportPolicy
-from trading_engine.models import TimeFrame
+from trading_engine.models import TaskStatus, TimeFrame
 from trading_engine.risk.presets import RR_PRESETS, apply_preset_feature_overrides
 from trading_engine.stability.engine import PF_CAP, rank_comparison_df
 from trading_engine.storage.session import archive_old_sessions, build_output_dir, init_session, print_session_info, write_csv_with_metadata
@@ -149,6 +149,9 @@ class PresetSweepMixin:
             if per_day_date is not None:
                 date_str = per_day_date.strftime('%Y%m%d')
                 base_dir = os.path.join(base_dir, date_str)
+            if os.path.isdir(base_dir):
+                # Same-second/replay restart: never reuse a previous run dir.
+                base_dir = f"{base_dir}_{os.urandom(3).hex()}"
             os.makedirs(base_dir, exist_ok=True)
 
             if bool(getattr(base_config, "auto_archive_old_sessions", True)):
@@ -280,7 +283,13 @@ class PresetSweepMixin:
             )
         scan_feature_cache = FeatureCache(
             max_entries=256,
-            enabled=bool(getattr(base_config, "sweep_shared_cache_enabled", True)),
+            # Plan §9: the v2 flag releases the instrumented shared cache on
+            # top of the legacy sweep_shared_cache_enabled knob (OR logic so
+            # either flag enables it).
+            enabled=bool(
+                getattr(base_config, "sweep_shared_cache_enabled", True)
+                or getattr(base_config, "shared_indicator_cache_v2", False)
+            ),
         )
 
         parallel_ok, workers, parallel_reason = self._parallel_plan(base_config)
@@ -294,15 +303,74 @@ class PresetSweepMixin:
                 if parallel_reason and base_config_parallel_wanted(base_config):
                     perf.set_metric("parallel_fallback_reason", parallel_reason)
 
+        # Typed pre-submission validation: derive every preset's effective
+        # config (trailing normalization/validation included) and create its
+        # export directory BEFORE any worker is submitted. Invalid presets are
+        # marked CONFIG_INVALID and never enter the worker pool.
+        from trading_engine.execution.preset_runner import build_preset_config
+
+        validated_items = []
+        for key, (label, desc, p_sl, p_tp, p_rr, p_use_atr, p_high_wr) in preset_items:
+            if key == "6" or key in skip_presets or key in _clone_of:
+                continue
+            export_dir = self._preset_export_dir(base_dir, key, label, live_mode)
+            try:
+                os.makedirs(export_dir, exist_ok=True)
+            except OSError as exc:
+                self._record_preset_failure(
+                    key, label, desc, TaskStatus.EXPORT_FAILED,
+                    f"cannot create export dir: {exc}", export_dir, results,
+                    error_code="EXPORT_DIR_CREATE_FAILED",
+                )
+                continue
+            try:
+                _cfg = build_preset_config(
+                    base_config, key, label, desc, p_sl, p_tp, p_rr,
+                    p_use_atr, p_high_wr, live_mode,
+                )
+            except Exception as exc:  # noqa: BLE001 - invalid preset boundary
+                print(f"  SKIP Preset [{key}] {label} -- config invalid: {exc}")
+                self._record_preset_failure(
+                    key, label, desc, TaskStatus.CONFIG_INVALID, str(exc),
+                    export_dir, results, error_code="CONFIG_INVALID",
+                )
+                continue
+            _preset_validation = validate_config(_cfg)
+            if _preset_validation.has_errors:
+                details = "; ".join(
+                    f"[{e.param}] {e.message}"
+                    for e in _preset_validation.errors[:10]
+                )
+                print(f"  SKIP Preset [{key}] {label} -- config validation errors "
+                      f"({len(_preset_validation.errors)}): {details}")
+                self._record_preset_failure(
+                    key, label, desc, TaskStatus.CONFIG_INVALID,
+                    f"config validation errors ({len(_preset_validation.errors)}): "
+                    f"{details}",
+                    export_dir, results, error_code="CONFIG_INVALID",
+                )
+                continue
+            validated_items.append(
+                (key, (label, desc, p_sl, p_tp, p_rr, p_use_atr, p_high_wr))
+            )
+
+        _sweep_meta = {
+            "expected_presets": [str(k) for k, _ in preset_items
+                                 if k != "6" and k not in _clone_of],
+            "skipped_presets": sorted(str(k) for k in skip_presets),
+            "run_presets": [str(k) for k, _ in validated_items],
+            "aliases": {str(k): str(v) for k, v in (_clone_of or {}).items()},
+        }
+
         if parallel_ok:
             self._run_all_presets_parallel(
                 base_config, live_mode, per_day_date, per_scan_side_effects,
                 base_dir, state_dir, optimizer, snapshot, snapshot_manager,
-                preset_items, skip_presets, _clone_of, stable_key, results,
+                validated_items, skip_presets, _clone_of, stable_key, results,
                 open_positions_all, export_policy, workers, perf,
             )
         else:
-            for key, (label, desc, p_sl, p_tp, p_rr, p_use_atr, p_high_wr) in preset_items:
+            for key, (label, desc, p_sl, p_tp, p_rr, p_use_atr, p_high_wr) in validated_items:
                 self._run_preset_row(key, label, desc, p_sl, p_tp, p_rr, p_use_atr, p_high_wr,
                                      optimizer, base_config, live_mode, per_day_date,
                                      skip_presets, _clone_of, stable_key, state_dir, base_dir,
@@ -312,16 +380,15 @@ class PresetSweepMixin:
                                      feature_cache=scan_feature_cache)
         if not results:
             print("No preset produced results.")
-            if perf is not None:
-                scan_feature_cache.report_to(perf)
-            return
 
         if perf is not None:
             scan_feature_cache.report_to(perf)
             perf.set_metric("cold_start", False)
+        # Finalize even with zero usable results so the sweep manifest,
+        # comparison reporting and exits-only execution state are published.
         return self._finalize_preset_sweep(
             results, open_positions_all, base_config, live_mode, per_day_date,
-            per_scan_side_effects, base_dir, state_dir)
+            per_scan_side_effects, base_dir, state_dir, meta=_sweep_meta)
 
     def _run_all_presets_parallel(
         self, base_config, live_mode, per_day_date, per_scan_side_effects,
@@ -368,16 +435,29 @@ class PresetSweepMixin:
 
         futures = {}
         try:
+            from trading_engine.execution.preset_runner import parse_preset_number
+
             for key, label, desc, p_sl, p_tp, p_rr, p_use_atr, p_high_wr in runnable:
                 export_dir = self._preset_export_dir(base_dir, key, label, live_mode)
+                try:
+                    os.makedirs(export_dir, exist_ok=True)
+                    p_sl_v = parse_preset_number(p_sl, "p_sl")
+                    p_tp_v = parse_preset_number(p_tp, "p_tp")
+                    p_rr_v = parse_preset_number(p_rr, "p_rr")
+                except Exception as exc:  # noqa: BLE001 - invalid preset boundary
+                    self._record_preset_failure(
+                        key, label, desc, TaskStatus.CONFIG_INVALID, str(exc),
+                        export_dir, results, error_code="CONFIG_INVALID",
+                    )
+                    continue
                 wants = export_policy.wants_per_tf_csv(key)
                 task = PresetTask(
                     preset_key=key,
                     label=label,
                     desc=desc,
-                    p_sl=float(p_sl),
-                    p_tp=float(p_tp),
-                    p_rr=float(p_rr),
+                    p_sl=p_sl_v,
+                    p_tp=p_tp_v,
+                    p_rr=p_rr_v,
                     p_use_atr=bool(p_use_atr),
                     p_high_wr=bool(p_high_wr),
                     base_config=base_config,
@@ -411,6 +491,9 @@ class PresetSweepMixin:
                             preset_key=task.preset_key,
                             label=task.label,
                             error=str(exc),
+                            status=TaskStatus.COMPUTE_FAILED.value,
+                            error_code="WORKER_CRASH",
+                            traceback_id=os.urandom(4).hex(),
                         )
                     self._run_preset_row(
                         task.preset_key, task.label, task.desc,

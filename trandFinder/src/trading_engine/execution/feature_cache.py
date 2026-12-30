@@ -107,6 +107,13 @@ def indicator_cache_key(
         bool(getattr(config, "atr_use_time_window", True)),
         int(getattr(config, "atr_time_window_minutes", 60) or 60),
         str(getattr(getattr(config, "timeframe", None), "value", "") or ""),
+        # Candle-angle derived columns are cached alongside the indicators;
+        # every configuration value their computation reads must be part of
+        # the key or a cached payload could serve a different configuration.
+        bool(getattr(config, "candle_angle_enabled", True)),
+        float(getattr(config, "candle_angle_min_atr", 0.0) or 0.0),
+        float(getattr(config, "candle_angle_min_body_atr", 0.0) or 0.0),
+        float(getattr(config, "candle_angle_atr_outlier_mult", 0.0) or 0.0),
     )
     return key
 

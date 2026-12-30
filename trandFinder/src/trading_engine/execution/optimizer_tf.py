@@ -7,20 +7,46 @@ from __future__ import annotations
 
 import logging
 import os
+import traceback as _traceback
 from dataclasses import replace
-from typing import Dict, List, Tuple
+from typing import Dict, List
 
 import pandas as pd
 
-from trading_engine.models import TimeFrame
+from trading_engine.models import TaskStatus, TimeFrame
 from .backtester import BacktestService
 from .backtest_helpers import _tf_min_bars, _timeframe_minutes
+from ..strategies.warmup_planner import check_warmup
 from ..utils.columns import strip_component_prefixes
 from ..utils.guards import defensive_copy, identify_forming_bars, validate_no_nan, validate_signals_dataframe
 from ..utils.timezone import IST
-from ..storage.session import write_csv_with_metadata
+from ..storage.session import (
+    ExportWriteError,
+    get_session_id,
+    publish_export_manifest,
+    write_csv_with_metadata,
+)
 
 _log = logging.getLogger(__name__)
+
+
+def _new_traceback_id() -> str:
+    return os.urandom(4).hex()
+
+
+def _classify_tf_exception(exc) -> tuple:
+    """Return (TaskStatus, error_code) for a timeframe failure."""
+    text = str(exc)
+    if "[NAN-GUARD] Insufficient data" in text or "insufficient data for warmup" in text:
+        return TaskStatus.INSUFFICIENT_DATA, "INSUFFICIENT_DATA"
+    if isinstance(exc, ExportWriteError):
+        return TaskStatus.EXPORT_FAILED, "EXPORT_FAILED"
+    if isinstance(exc, ValueError) and any(
+        token in text.lower()
+        for token in ("invalid trail", "trailing", "config validation", "config invalid")
+    ):
+        return TaskStatus.CONFIG_INVALID, "CONFIG_INVALID"
+    return TaskStatus.COMPUTE_FAILED, "COMPUTE_FAILED"
 
 
 def _canonical_ist_datetime(series):
@@ -42,6 +68,36 @@ def _canonical_ist_datetime(series):
     if hasattr(s.dt, "as_unit"):  # pandas >= 2.0 (pre-2.0 is always ns)
         s = s.dt.as_unit("ns")
     return s
+
+
+def _replay_session_now(frames, config):
+    """Replay-mode session clock derived from the frozen 1m base frame.
+
+    ``identify_forming_bars`` compares bars against the wall clock; on a
+    HISTORICAL replay the replayed session's date never matches the wall
+    clock, so forming buckets were never flagged (e.g. the 4h bucket
+    forming at 09:16 produced entries). Returns the last closed 1m bar
+    + 1 minute when the run is HISTORICAL and a non-empty 1min base frame
+    exists; otherwise None (callers keep the wall clock).
+    """
+    if str(getattr(config, "data_mode", "") or "").upper() != "HISTORICAL":
+        return None
+    base = (frames or {}).get("1min")
+    if base is None or getattr(base, "empty", True):
+        return None
+    if "datetime" not in base.columns:
+        return None
+    try:
+        last = pd.to_datetime(base["datetime"]).max()
+    except Exception:
+        return None
+    if pd.isna(last):
+        return None
+    if getattr(last, "tzinfo", None) is None:
+        last = last.tz_localize(IST)
+    else:
+        last = last.tz_convert(IST)
+    return last + pd.Timedelta(minutes=1)
 
 
 class OptimizerTfMixin:
@@ -108,8 +164,27 @@ class OptimizerTfMixin:
                 return lower
             return None
 
-        def _skipped_row(tf_name, reason):
+        def _task_meta(*, status=TaskStatus.OK,
+                       valid_bars=0, required_bars=0,
+                       closed_trades=None, error_code="",
+                       traceback_id=""):
             return {
+                "preset_id": str(
+                    getattr(config, "preset_key", "")
+                    or getattr(config, "preset_id", "")
+                    or ""
+                ),
+                "status": status.value if isinstance(status, TaskStatus) else str(status),
+                "valid_bar_count": int(valid_bars or 0),
+                "required_bar_count": int(required_bars or 0),
+                "closed_trade_count": closed_trades,
+                "error_code": str(error_code or ""),
+                "traceback_id": str(traceback_id or ""),
+            }
+
+        def _skipped_row(tf_name, reason, *, status=TaskStatus.INSUFFICIENT_DATA,
+                         valid_bars=0, required_bars=0, error_code=""):
+            row = {
                 "timeframe": tf_name,
                 "candles": 0, "buy_signals": 0, "sell_signals": 0,
                 "total_signals": 0, "total_trades": 0,
@@ -118,17 +193,45 @@ class OptimizerTfMixin:
                 "profit_factor": 0.0,
                 "error": f"skipped: {reason}",
             }
+            row.update(_task_meta(
+                status=status, valid_bars=valid_bars,
+                required_bars=required_bars, closed_trades=None,
+                error_code=error_code or (
+                    status.value if isinstance(status, TaskStatus) else str(status)
+                ),
+            ))
+            return row
+
+        warmup_skip_counts = {}
+        warmup_skip_tasks = 0
+
+        def _record_warmup_skip(tf_name, available, required):
+            nonlocal warmup_skip_tasks
+            warmup_skip_tasks += 1
+            key = (str(tf_name), int(available), int(required))
+            warmup_skip_counts[key] = warmup_skip_counts.get(key, 0) + 1
+            if perf is not None:
+                try:
+                    perf.add_counter("warmup_skips", 1)
+                except Exception:
+                    pass
 
         # Per-timeframe preset suitability: sub-10min TFs need wide TP/SL ratio
         #   to overcome noise. High-WR / tight-TP presets get skipped on these TFs.
         LOW_TF = {"1min", "2min", "3min", "5min", "10min"}
+        # Configurable floor (relaxGate.md): high-WR presets whose TP/SL sits
+        # just under 1.5 after the live stop floor (e.g. 7 -> 1.43, 16 -> 1.25)
+        # were skipped on every sub-10min TF, leaving only starved slow TFs.
+        min_tp_sl = float(
+            getattr(config, "tf_suitability_min_tp_sl_ratio", 1.5) or 1.5
+        )
 
         def _preset_ok_for_tf(tf_name):
             if tf_name in LOW_TF:
                 if getattr(config, "use_atr", False):
                     sl = max(float(getattr(config, "atr_sl_mult", 1.0)), 0.1)
                     tp = float(getattr(config, "atr_tp_mult", 1.0))
-                    ok = (tp / sl) >= 1.5
+                    ok = (tp / sl) >= min_tp_sl
                     _log.debug(
                         "[tf] preset suitability | tf=%s atr tp/sl=%.2f ok=%s",
                         tf_name, tp / sl, ok,
@@ -136,7 +239,7 @@ class OptimizerTfMixin:
                     return ok
                 else:
                     rr = float(getattr(config, "risk_reward_ratio", 1.0))
-                    ok = rr >= 1.5
+                    ok = rr >= min_tp_sl
                     _log.debug(
                         "[tf] preset suitability | tf=%s rr=%.2f ok=%s",
                         tf_name, rr, ok,
@@ -147,16 +250,54 @@ class OptimizerTfMixin:
         rows: List[Dict] = []
         trades_by_tf: Dict[str, pd.DataFrame] = {}
         all_trades_frames: List[pd.DataFrame] = []
+        preset_id = str(
+            getattr(config, "preset_key", "")
+            or getattr(config, "preset_id", "")
+            or ""
+        )
+        _manifest_required: List[str] = []
+        _manifest_optional: List[str] = []
+        _manifest_expected: Dict[str, int] = {}
+        _manifest_meta: Dict[str, Dict] = {}
+        _manifest_seen = set()
+
+        def _register_export(tf_name, kind, path, expected_rows, *,
+                             required=True):
+            key = os.path.basename(path)
+            if key in _manifest_seen:
+                return
+            _manifest_seen.add(key)
+            meta = {
+                "preset_id": preset_id,
+                "timeframe": tf_name,
+            }
+            if expected_rows is not None:
+                meta["expected_rows"] = int(expected_rows)
+            if required:
+                _manifest_required.append(path)
+                if expected_rows is not None:
+                    _manifest_expected[key] = int(expected_rows)
+                _manifest_meta[key] = meta
+            else:
+                _manifest_optional.append(path)
+                _manifest_meta[key] = meta
+
         _log.debug("[tf] optimize: %d timeframe(s) | frames=%s",
                              len(timeframes), sorted((snapshot.frames if snapshot is not None else frames).keys()))
 
         for tf in timeframes:
             tf_name = tf.value
+            _warmup_floor = 0
+            _warmup_valid = 0
             _log.debug("[tf] %s: start", tf_name)
             try:
                 if not _preset_ok_for_tf(tf_name):
                     _log.debug("[tf] %s: skipped (low TF with tight TP)", tf_name)
-                    rows.append(_skipped_row(tf_name, "low TF with tight TP"))
+                    rows.append(_skipped_row(
+                        tf_name, "low TF with tight TP",
+                        status=TaskStatus.CONFIG_INVALID,
+                        error_code="TF_SUITABILITY",
+                    ))
                     continue
 
                 # Pre-flight TF suitability: skip (or fall back) when the date
@@ -169,6 +310,51 @@ class OptimizerTfMixin:
                 _tf_min = _timeframe_minutes(replace(config, timeframe=tf))
                 _min_bars = _effective_min_bars(tf, _tf_min)
                 _src_min = _source_minutes(tf_name)
+
+                # Warm-up preflight: count valid, completed bars available as
+                # of the replay cursor (NaN/gapped/forming bars excluded).
+                # The strategy's indicator warm-up minimum (the NAN-GUARD
+                # threshold in generate_signals) applies even when
+                # tf_skip_on_insufficient_data is False. A frame that cannot
+                # seed its indicators is recorded as an INSUFFICIENT_DATA skip,
+                # never a FAILED traceback per scan.
+                _warmup_floor = _strategy_min_bars(tf)
+                _warmup_valid = 0
+                _cursor = _replay_session_now(
+                    snapshot.frames if snapshot is not None else frames,
+                    config,
+                )
+                if _warmup_floor > 0:
+                    _wr = check_warmup(
+                        frame, _warmup_floor, now=_cursor,
+                        timeframe=getattr(tf, "value", tf),
+                    )
+                    _warmup_valid = int(_wr.available)
+                    if not _wr.ok:
+                        _record_warmup_skip(tf_name, _wr.available, _wr.required)
+                        rows.append(_skipped_row(
+                            tf_name,
+                            f"insufficient data for warmup: {_wr.available} bars < "
+                            f"{_wr.required} required",
+                            status=TaskStatus.INSUFFICIENT_DATA,
+                            valid_bars=_wr.available,
+                            required_bars=_wr.required,
+                            error_code="INSUFFICIENT_DATA",
+                        ))
+                        continue
+                else:
+                    # Still record the available valid-bar count even when the
+                    # strategy declares no warmup floor.
+                    try:
+                        if frame is not None and not frame.empty:
+                            _probe = check_warmup(
+                                frame, 1, now=_cursor,
+                                timeframe=getattr(tf, "value", tf),
+                            )
+                            _warmup_valid = int(_probe.available)
+                    except Exception:
+                        _warmup_valid = 0
+
                 _insufficient = (
                     (frame is None or frame.empty)
                     or (bool(getattr(config, "tf_skip_on_insufficient_data", True))
@@ -203,6 +389,10 @@ class OptimizerTfMixin:
                             tf_name,
                             f"insufficient data: {_src_min} minutes < "
                             f"{_tf_min * _min_bars} required",
+                            status=TaskStatus.INSUFFICIENT_DATA,
+                            valid_bars=_warmup_valid,
+                            required_bars=_warmup_floor or _min_bars,
+                            error_code="INSUFFICIENT_DATA",
                         ))
                         continue
                 else:
@@ -291,11 +481,20 @@ class OptimizerTfMixin:
                                   "10min": 10, "15min": 15, "30min": 30,
                                   "1h": 60, "4h": 240, "1d": 1440}
                     interval = tf_minutes.get(tf_name, 1)
+                    # Session-aware now: HISTORICAL replays flag forming bars
+                    # against the replayed session clock (last closed 1m bar
+                    # + 1 minute), never the real wall clock whose date never
+                    # matches the replayed session.
+                    replay_now = _replay_session_now(
+                        snapshot.frames if snapshot is not None else frames, cfg
+                    )
                     if perf is not None and perf.enabled:
                         with perf.stage(f"tf:{tf_name}:forming"):
-                            data = identify_forming_bars(data, interval, config=cfg)
+                            data = identify_forming_bars(
+                                data, interval, config=cfg, now=replay_now)
                     else:
-                        data = identify_forming_bars(data, interval, config=cfg)
+                        data = identify_forming_bars(
+                            data, interval, config=cfg, now=replay_now)
                     forming = int(data["forming_bar"].sum()) if "forming_bar" in data.columns else -1
                     _log.debug(
                         "[tf] %s: forming-bar exclusion | interval=%d forming=%s",
@@ -329,16 +528,22 @@ class OptimizerTfMixin:
                     _export_signals = signals_df
                     if bool(getattr(cfg, "column_export_strip_prefix", True)):
                         _export_signals = strip_component_prefixes(_export_signals)
+                    _sig_path = os.path.join(export_dir, f"signals_{tf_name}.csv")
+                    _sig_owner = f"{preset_id or 'preset'}:{tf_name}:signals"
+                    _register_export(
+                        tf_name, "signals", _sig_path, len(_export_signals),
+                        required=True,
+                    )
                     if perf is not None and perf.enabled:
                         with perf.stage(f"tf:{tf_name}:export"):
                             write_csv_with_metadata(
-                                os.path.join(export_dir, f"signals_{tf_name}.csv"),
-                                _export_signals, add_metadata=True,
+                                _sig_path, _export_signals, add_metadata=True,
+                                owner_task=_sig_owner,
                             )
                     else:
                         write_csv_with_metadata(
-                            os.path.join(export_dir, f"signals_{tf_name}.csv"),
-                            _export_signals, add_metadata=True,
+                            _sig_path, _export_signals, add_metadata=True,
+                            owner_task=_sig_owner,
                         )
                     if perf is not None:
                         perf.add_counter("export_files_written", 1)
@@ -352,6 +557,13 @@ class OptimizerTfMixin:
                     "total_signals": total_signals,
                     "error": "",
                 }
+                base.update(_task_meta(
+                    status=TaskStatus.OK,
+                    valid_bars=_warmup_valid,
+                    required_bars=_warmup_floor,
+                    closed_trades=0,
+                    error_code="",
+                ))
 
                 if mode == "signals":
                     base.update({"total_trades": 0, "winning_trades": 0, "losing_trades": 0, "win_rate_pct": 0.0, "total_pnl": 0.0, "profit_factor": 0.0})
@@ -374,11 +586,35 @@ class OptimizerTfMixin:
                     )
                 metrics = self.analyzer.analyze(trades, cfg.initial_capital)
                 metrics.update(base)
-                rows.append(metrics)
+                metrics["closed_trade_count"] = int(
+                    metrics.get("total_trades", 0) or 0
+                )
 
                 trades_df = self.analyzer.trades_to_dataframe(trades)
                 trades_df.insert(0, "timeframe", tf_name)
                 trades_df = trades_df.drop_duplicates()
+
+                if export_dir and export_trades:
+                    _export_trades = trades_df
+                    if bool(getattr(cfg, "column_export_strip_prefix", True)):
+                        _export_trades = strip_component_prefixes(_export_trades)
+                    _trd_path = os.path.join(export_dir, f"trades_{tf_name}.csv")
+                    _trd_owner = f"{preset_id or 'preset'}:{tf_name}:trades"
+                    _register_export(
+                        tf_name, "trades", _trd_path, len(_export_trades),
+                        required=True,
+                    )
+                    write_csv_with_metadata(
+                        _trd_path, _export_trades, add_metadata=True,
+                        owner_task=_trd_owner,
+                    )
+                    if perf is not None:
+                        perf.add_counter("export_files_written", 1)
+                        perf.add_counter("export_bytes_written", len(_export_trades) * 64)
+
+                # Only publish the successful row after every required export
+                # for this timeframe has completed atomically.
+                rows.append(metrics)
                 trades_by_tf[tf_name] = trades_df
                 all_trades_frames.append(trades_df)
                 _log.debug(
@@ -387,23 +623,33 @@ class OptimizerTfMixin:
                     sell_signals, len(trades_df),
                 )
 
-                if export_dir and export_trades:
-                    _export_trades = trades_df
-                    if bool(getattr(cfg, "column_export_strip_prefix", True)):
-                        _export_trades = strip_component_prefixes(_export_trades)
-                    write_csv_with_metadata(
-                        os.path.join(export_dir, f"trades_{tf_name}.csv"),
-                        _export_trades, add_metadata=True,
-                    )
-                    if perf is not None:
-                        perf.add_counter("export_files_written", 1)
-                        perf.add_counter("export_bytes_written", len(_export_trades) * 64)
-
             except Exception as exc:
-                _log.error(
-                    "[tf] %s: FAILED: %s", tf_name, exc, exc_info=True,
-                )
-                rows.append({
+                _status, _code = _classify_tf_exception(exc)
+                _tb_id = _new_traceback_id()
+                if isinstance(exc, ExportWriteError):
+                    # The required output path was registered before writing;
+                    # ensure it forces the manifest FAILED.
+                    _exp_path = getattr(exc, "path", "") or ""
+                    if _exp_path and export_dir:
+                        _kind = "signals" if "signals_" in os.path.basename(
+                            _exp_path) else "trades"
+                        if os.path.basename(_exp_path) not in _manifest_seen:
+                            _register_export(
+                                tf_name, _kind, _exp_path, 0, required=True,
+                            )
+                if _status == TaskStatus.INSUFFICIENT_DATA:
+                    # Known data-sufficiency failure: one-line warning, never a
+                    # repeated traceback per scan/preset.
+                    _log.warning(
+                        "[tf] %s: %s [%s] traceback_id=%s: %s",
+                        tf_name, _status.value, _code, _tb_id, exc,
+                    )
+                else:
+                    _log.error(
+                        "[tf] %s: FAILED [%s] traceback_id=%s: %s",
+                        tf_name, _status.value, _tb_id, exc, exc_info=True,
+                    )
+                _failed_row = {
                     "timeframe": tf_name,
                     "candles": 0,
                     "buy_signals": 0,
@@ -416,7 +662,114 @@ class OptimizerTfMixin:
                     "total_pnl": 0.0,
                     "profit_factor": 0.0,
                     "error": str(exc),
-                })
+                }
+                _failed_row.update(_task_meta(
+                    status=_status,
+                    valid_bars=locals().get("_warmup_valid", 0),
+                    required_bars=locals().get("_warmup_floor", 0),
+                    closed_trades=None,
+                    error_code=_code,
+                    traceback_id=_tb_id,
+                ))
+                rows.append(_failed_row)
+
+        # One aggregated warning per skipped timeframe (per-pattern counters),
+        # never one line per task/preset (dedup also coalesces repeat scans).
+        if warmup_skip_counts:
+            _by_tf = {}
+            for (tf_name, available, required), count in warmup_skip_counts.items():
+                entry = _by_tf.setdefault(tf_name, {"tasks": 0, "counts": []})
+                entry["tasks"] += count
+                entry["counts"].append((available, required, count))
+            for tf_name, entry in sorted(_by_tf.items()):
+                detail = ", ".join(
+                    f"{avail}/{req}x{cnt}" for avail, req, cnt in entry["counts"]
+                )
+                _log.warning(
+                    "[tf] %s: warmup preflight skipped %d task(s) "
+                    "(INSUFFICIENT_DATA; valid/required: %s)",
+                    tf_name, entry["tasks"], detail,
+                )
+            if perf is not None:
+                try:
+                    perf.set_metric("warmup_skipped_tasks", warmup_skip_tasks)
+                    perf.add_counter("warmup_skipped_tasks", warmup_skip_tasks)
+                except Exception:
+                    pass
+
+        # Publish the export manifest after every required file has been
+        # written. Files for skipped/failed timeframes are recorded explicitly
+        # as NOT_GENERATED instead of being read as empty valid results.
+        if export_dir:
+            tf_names = [
+                tf.value if hasattr(tf, "value") else str(tf)
+                for tf in timeframes
+            ]
+            for tf_name in tf_names:
+                for kind, wanted in (
+                    ("signals", export_signals),
+                    ("trades", export_trades and mode != "signals"),
+                ):
+                    if not wanted:
+                        continue
+                    path = os.path.join(export_dir, f"{kind}_{tf_name}.csv")
+                    if os.path.basename(path) in _manifest_seen:
+                        continue
+                    _register_export(tf_name, kind, path, None, required=False)
+
+            manifest = None
+            manifest_error = ""
+            try:
+                manifest = publish_export_manifest(
+                    export_dir,
+                    scan_id=get_session_id(),
+                    preset_id=preset_id,
+                    timeframe=(
+                        tf_names[0] if len(tf_names) == 1 else ",".join(tf_names)
+                    ),
+                    required_files=_manifest_required,
+                    optional_files=_manifest_optional,
+                    expected_rows=_manifest_expected,
+                    file_meta=_manifest_meta,
+                )
+            except Exception as exc:  # manifest write failure is an export failure
+                manifest_error = str(exc)
+                _log.error(
+                    "[export] manifest publish FAILED dir=%s preset=%s: %s",
+                    export_dir, preset_id or "-", exc,
+                )
+
+            if manifest is not None and not manifest.get("ok", False):
+                bad_tfs = {
+                    str((_manifest_meta.get(name) or {}).get("timeframe", ""))
+                    for name, entry in (manifest.get("files") or {}).items()
+                    if entry.get("required") and entry.get("status") != "OK"
+                }
+                bad_tfs.discard("")
+                reason = "; ".join(manifest.get("errors") or []) or "manifest mismatch"
+                _log.error(
+                    "[export] manifest FAILED dir=%s preset=%s errors=%s",
+                    export_dir, preset_id or "-", reason,
+                )
+                for row in rows:
+                    if row.get("status") != TaskStatus.OK.value:
+                        continue
+                    if bad_tfs and str(row.get("timeframe", "")) not in bad_tfs:
+                        continue
+                    row["status"] = TaskStatus.EXPORT_FAILED.value
+                    row["error_code"] = "EXPORT_MANIFEST_FAILED"
+                    row["error"] = f"export manifest failed: {reason}"
+                    row["traceback_id"] = _new_traceback_id()
+                    row["closed_trade_count"] = None
+            elif manifest_error:
+                for row in rows:
+                    if row.get("status") != TaskStatus.OK.value:
+                        continue
+                    row["status"] = TaskStatus.EXPORT_FAILED.value
+                    row["error_code"] = "EXPORT_MANIFEST_FAILED"
+                    row["error"] = f"export manifest write failed: {manifest_error}"
+                    row["traceback_id"] = _new_traceback_id()
+                    row["closed_trade_count"] = None
 
         _log.debug(
             "[tf] sweep done | rows=%d timeframes_with_trades=%d",
