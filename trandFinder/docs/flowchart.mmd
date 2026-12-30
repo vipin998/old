@@ -1,0 +1,107 @@
+flowchart TB
+    %% ===================== ENTRY POINTS =====================
+    subgraph ENTRY["Entry Points"]
+        direction TB
+        A1["run_answers.py<br/>config/quick_Live_answers.txt"]
+        A2["python -m trading_engine<br/>(interactive)"]
+        A3["trandfinder --config live.toml<br/>(declarative)"]
+    end
+
+    ANSWERS["answers.py<br/>strip '#', keep blank lines"]
+    PROMPTS["InputHandler.collect()<br/>42 prompts, original defaults"]
+    TOML["load_live_config_from_toml()"]
+    CONFIG["BacktestConfig"]
+
+    A1 --> ANSWERS
+    ANSWERS --> PROMPTS
+    A2 --> PROMPTS
+    A3 --> TOML
+    PROMPTS --> CONFIG
+    TOML --> CONFIG
+
+    %% ===================== PREPARATION =====================
+    subgraph PREP["Application.run_timeframe_optimization()"]
+        VALID["_prepare_backtest()<br/>pandas strict mode / lookahead check /<br/>config validation"]
+        VALID -->|valid| RUN["run_live_feed_backtest()"]
+        VALID -->|invalid| ABORT["abort"]
+    end
+    CONFIG --> VALID
+
+    %% ===================== LIVE FEED SETUP =====================
+    subgraph SETUP["Live Feed Wiring"]
+        STORE["LiveBarStore<br/>exports/live_feed_&lt;date&gt;/"]
+        MEM["BarMemoryStore<br/>(memory + trim)"]
+        CSV["BarCsvWriter / TickCsvWriter"]
+        REPO["LiveFeedRepository"]
+        WARMUP["DhanRepository REST warm-up<br/>(10 days history)"]
+        BUILDER["LiveBarBuilder<br/>reconcile_fn=repo"]
+        DEDUP["TickDedupRing"]
+        BUCKET["BucketAccumulator<br/>(+ VolumeDeltaTracker)"]
+        CLIENT["LiveFeedClient<br/>DhanHQ MarketFeed v2 WebSocket"]
+        DRIVER["LiveFeedDriver"]
+    end
+    RUN --> STORE
+    STORE --> MEM
+    STORE --> CSV
+    RUN --> REPO
+    REPO --> WARMUP
+    RUN --> BUILDER
+    BUILDER --> DEDUP
+    BUILDER --> BUCKET
+    RUN --> CLIENT
+    CLIENT --> DRIVER
+
+    %% ===================== LIVE SESSION LOOP =====================
+    subgraph SESSION["_run_live_feed_session()"]
+        BAR{"New finalized<br/>1-minute bar?"}
+        ITER["_run_live_feed_iteration()<br/>(forming bar never used)"]
+        BAR -->|yes| ITER
+        BAR -->|no| WAIT["wait for next tick/bar"]
+        WAIT --> BAR
+    end
+    DRIVER --> BAR
+
+    %% ===================== PRESET SWEEP =====================
+    subgraph SWEEP["_run_all_presets()  (33 RR presets)"]
+        P["for each preset"]
+        OVERRIDES["risk.presets feature overrides"]
+        OPT["TimeframeOptimizer.optimize()"]
+    end
+    ITER --> P
+    P --> OVERRIDES
+    OVERRIDES --> OPT
+
+    %% ===================== PER-PRESET PIPELINE =====================
+    subgraph PIPELINE["Per-Preset Pipeline"]
+        FETCH["fetch 1m / 1h / 1d<br/>(store + cache)"]
+        RESAMPLE["resample 10 timeframes<br/>(right/right)"]
+        MTF["MTF anchor trends<br/>5m / 15m / 1h / 1d"]
+        SIGNALS["EMAStrategy.generate_signals()<br/>indicator DAG + regime + entries +<br/>volume filter + SL/TP + blocklist"]
+        BACKTEST["BacktestService.run()<br/>bar-close exits / partials /<br/>trail / breakeven / EOD"]
+        FETCH --> RESAMPLE --> MTF --> SIGNALS --> BACKTEST
+    end
+    OPT --> FETCH
+
+    %% ===================== OUTPUTS =====================
+    subgraph OUTPUTS["Outputs per finalized bar"]
+        RANK["Stability engine ranking<br/>(closed-trade quality)"]
+        COMP["preset_comparison_*.csv"]
+        OPEN["open_positions_*.csv"]
+        MON["active_signal_monitor_*.csv"]
+        SIG["signals_&lt;tf&gt;.csv / trades_&lt;tf&gt;.csv"]
+        LEDGER["execution_state_&lt;date&gt;.json<br/>(atomic .tmp + os.replace)"]
+    end
+    BACKTEST --> RANK
+    BACKTEST --> COMP
+    BACKTEST --> OPEN
+    BACKTEST --> MON
+    BACKTEST --> SIG
+    RANK --> LEDGER
+    BACKTEST --> LEDGER
+
+    %% ===================== END =====================
+    DONE["Session summary + live_feed_run.log"]
+    RANK --> DONE
+    COMP --> DONE
+    LEDGER --> DONE
+    DONE --> BAR
